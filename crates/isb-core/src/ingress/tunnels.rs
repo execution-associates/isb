@@ -75,6 +75,8 @@ impl Manager {
                         zone: oi.zone.clone(),
                         hosts: hosts.clone(),
                         origin: ts.origin.clone().unwrap_or_default(),
+                        mode: cloudflare::Mode::Sync,
+                        guards: cloudflare::Guards::default(),
                     },
                 )
             })();

@@ -97,6 +97,37 @@ pub struct SyncReport {
     pub deleted: Vec<String>,
     /// Hostnames left alone, and why (a record isb did not make, no zone).
     pub skipped: Vec<String>,
+    /// [`Mode::Plan`]: what is listed above would have been done; nothing was.
+    pub planned: bool,
+    /// Hostnames the tunnel's table gains and loses.
+    pub table_added: Vec<String>,
+    pub table_removed: Vec<String>,
+    /// The table already said exactly this, so it was not written.
+    pub table_unchanged: bool,
+}
+
+/// How far [`sync`] may go.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Write the table and the records.
+    #[default]
+    Sync,
+    /// Read everything and report the difference; write nothing.
+    Plan,
+}
+
+/// What [`sync`] refuses before it writes. A refusal is an error and
+/// writes nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Guards {
+    /// Tunnels nothing in isb may write: the host's own, locally managed
+    /// tunnels and those another controller owns.
+    pub deny_tunnels: Vec<String>,
+    /// Refuse when the live table routes a hostname the org does not claim.
+    /// The table is replaced whole, so such a row would be deleted, and it was
+    /// written by someone else.
+    pub refuse_unclaimed: bool,
 }
 
 impl Api {
@@ -196,6 +227,42 @@ impl Api {
         Ok(())
     }
 
+    /// The tunnel's `config_src`: `cloudflare` for a remotely managed
+    /// tunnel, `local` for one whose cloudflared reads a config file.
+    pub fn config_src(&self, account: &str, tunnel: &str) -> Result<String> {
+        let t = self.call(
+            "GET",
+            &format!("/accounts/{}/cfd_tunnel/{}", seg(account), seg(tunnel)),
+            None,
+        )?;
+        Ok(t["config_src"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// The tunnel's current table, `(hostname, service)` per rule; the
+    /// catch-all has no hostname.
+    pub fn ingress(&self, account: &str, tunnel: &str) -> Result<Vec<(Option<String>, String)>> {
+        let c = self.call(
+            "GET",
+            &format!(
+                "/accounts/{}/cfd_tunnel/{}/configurations",
+                seg(account),
+                seg(tunnel)
+            ),
+            None,
+        )?;
+        Ok(c["config"]["ingress"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                (
+                    r["hostname"].as_str().map(str::to_string),
+                    r["service"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect())
+    }
+
     /// The zone a hostname is in: the longest suffix Cloudflare has a zone
     /// for.
     pub fn zone_for(&self, host: &str) -> Result<Option<String>> {
@@ -248,17 +315,78 @@ pub struct SyncPlan {
     pub hosts: Vec<String>,
     /// `http://<gateway>:<port>`.
     pub origin: String,
+    pub mode: Mode,
+    pub guards: Guards,
+}
+
+/// The guards, then the tunnel's table: refuses, or writes it (unless it is
+/// unchanged or this is a plan) and returns the sorted hostnames.
+fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<String>> {
+    let refuse = |m: String| Error::Forbidden(format!("cloudflare tunnel {}: {m}", plan.tunnel));
+    if plan.guards.deny_tunnels.iter().any(|t| t == &plan.tunnel) {
+        return Err(refuse("on the deny list; isb never writes it".into()));
+    }
+    let src = api.config_src(&plan.account, &plan.tunnel)?;
+    if src != "cloudflare" {
+        return Err(refuse(format!(
+            "config_src is {src:?}, not \"cloudflare\": writing its configuration would convert a locally managed tunnel to remotely managed, with no way back"
+        )));
+    }
+    let mut hosts = plan.hosts.clone();
+    hosts.sort();
+    hosts.dedup();
+    let live = api.ingress(&plan.account, &plan.tunnel)?;
+    let live_hosts: Vec<String> = live.iter().filter_map(|(h, _)| h.clone()).collect();
+    report.table_removed = live_hosts
+        .iter()
+        .filter(|h| !hosts.contains(h))
+        .cloned()
+        .collect();
+    report.table_added = hosts
+        .iter()
+        .filter(|h| !live_hosts.contains(h))
+        .cloned()
+        .collect();
+    if plan.guards.refuse_unclaimed && !report.table_removed.is_empty() {
+        return Err(refuse(format!(
+            "its table routes hostnames this org does not claim, which replacing the table would delete: {}",
+            report.table_removed.join(", ")
+        )));
+    }
+    let mut wanted: Vec<(Option<String>, String)> = hosts
+        .iter()
+        .map(|h| (Some(h.clone()), plan.origin.clone()))
+        .collect();
+    wanted.push((None, "http_status:404".into()));
+    let mut have = live.clone();
+    have.sort();
+    let mut want_sorted = wanted.clone();
+    want_sorted.sort();
+    report.table_unchanged = have == want_sorted;
+    if plan.mode == Mode::Sync && !report.table_unchanged {
+        api.put_ingress(&plan.account, &plan.tunnel, &hosts, &plan.origin)?;
+    }
+    Ok(hosts)
 }
 
 /// Point the tunnel's ingress at the org's listener and keep a proxied
 /// CNAME to the tunnel for each hostname. Records isb did not make are
 /// never changed; isb's own are deleted when their hostname goes.
+///
+/// Before anything is written it refuses a tunnel on the deny list and a
+/// tunnel that is not remotely managed: a PUT to a locally managed tunnel's
+/// configuration converts it to remotely managed, with no way back, and the
+/// cloudflared reading its config file stops being what routes it. With
+/// [`Guards::refuse_unclaimed`] it also refuses when the live table routes a
+/// hostname `plan.hosts` lacks. In [`Mode::Plan`] it reads all of that and
+/// reports what it would change, writing nothing.
 pub fn sync(api: &Api, plan: &SyncPlan) -> Result<SyncReport> {
-    let mut report = SyncReport::default();
-    let mut hosts = plan.hosts.clone();
-    hosts.sort();
-    hosts.dedup();
-    api.put_ingress(&plan.account, &plan.tunnel, &hosts, &plan.origin)?;
+    let mut report = SyncReport {
+        planned: plan.mode == Mode::Plan,
+        ..SyncReport::default()
+    };
+    let hosts = table(api, plan, &mut report)?;
+    let write = plan.mode == Mode::Sync;
     report.ingress_rules = hosts.len();
     let target = format!("{}.cfargotunnel.com", plan.tunnel);
     let mut zones: Vec<String> = Vec::new();
@@ -289,21 +417,25 @@ pub fn sync(api: &Api, plan: &SyncPlan) -> Result<SyncReport> {
         });
         match existing.first() {
             None => {
-                api.call(
-                    "POST",
-                    &format!("/zones/{}/dns_records", seg(&zone)),
-                    Some(&body),
-                )?;
+                if write {
+                    api.call(
+                        "POST",
+                        &format!("/zones/{}/dns_records", seg(&zone)),
+                        Some(&body),
+                    )?;
+                }
                 report.created.push(h.clone());
             }
             Some(r) if r["type"] == "CNAME" && r["content"] == json!(target) => {}
             Some(r) if r["comment"] == json!(RECORD_COMMENT) => {
                 let id = r["id"].as_str().unwrap_or_default();
-                api.call(
-                    "PUT",
-                    &format!("/zones/{}/dns_records/{}", seg(&zone), seg(id)),
-                    Some(&body),
-                )?;
+                if write {
+                    api.call(
+                        "PUT",
+                        &format!("/zones/{}/dns_records/{}", seg(&zone), seg(id)),
+                        Some(&body),
+                    )?;
+                }
                 report.updated.push(h.clone());
             }
             Some(r) => report.skipped.push(format!(
@@ -324,11 +456,13 @@ pub fn sync(api: &Api, plan: &SyncPlan) -> Result<SyncReport> {
             let name = r["name"].as_str().unwrap_or_default().to_string();
             if r["comment"] == json!(RECORD_COMMENT) && !hosts.contains(&name) {
                 let id = r["id"].as_str().unwrap_or_default();
-                api.call(
-                    "DELETE",
-                    &format!("/zones/{}/dns_records/{}", seg(&zone), seg(id)),
-                    None,
-                )?;
+                if write {
+                    api.call(
+                        "DELETE",
+                        &format!("/zones/{}/dns_records/{}", seg(&zone), seg(id)),
+                        None,
+                    )?;
+                }
                 report.deleted.push(name);
             }
         }
@@ -347,6 +481,9 @@ mod tests {
     struct Fake {
         log: Arc<Mutex<Vec<(String, String, Value)>>>,
         records: Arc<Mutex<Vec<Value>>>,
+        /// tun-1's `config_src` and its live ingress rules.
+        config_src: Arc<Mutex<String>>,
+        table: Arc<Mutex<Vec<Value>>>,
         base: String,
     }
 
@@ -365,7 +502,11 @@ mod tests {
             // isb's, for a hostname no longer served.
             json!({"id": "r-old", "type": "CNAME", "name": "old.example.com", "content": "tun-1.cfargotunnel.com", "comment": RECORD_COMMENT}),
         ]));
+        let config_src: Arc<Mutex<String>> = Arc::new(Mutex::new("cloudflare".into()));
+        let table: Arc<Mutex<Vec<Value>>> =
+            Arc::new(Mutex::new(vec![json!({"service": "http_status:404"})]));
         let (lg, rs) = (log.clone(), records.clone());
+        let (cs, tb) = (config_src.clone(), table.clone());
         std::thread::spawn(move || {
             let mut next = 0;
             for s in l.incoming() {
@@ -440,7 +581,19 @@ mod tests {
                         rs.lock().unwrap().retain(|r| r["id"] != json!(id));
                         json!({"id": id})
                     }
-                    ("PUT", "/accounts/acc-1/cfd_tunnel/tun-1/configurations") => json!({}),
+                    ("GET", "/accounts/acc-1/cfd_tunnel/tun-1") => {
+                        json!({"id": "tun-1", "config_src": cs.lock().unwrap().clone()})
+                    }
+                    ("GET", "/accounts/acc-1/cfd_tunnel/tun-1/configurations") => {
+                        json!({"config": {"ingress": tb.lock().unwrap().clone()}})
+                    }
+                    ("PUT", "/accounts/acc-1/cfd_tunnel/tun-1/configurations") => {
+                        *tb.lock().unwrap() = body["config"]["ingress"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        json!({})
+                    }
                     _ => {
                         let resp = json!({"success": false, "errors": [{"code": 7003, "message": "no route"}]});
                         let b = resp.to_string();
@@ -460,7 +613,13 @@ mod tests {
                 );
             }
         });
-        Fake { log, records, base }
+        Fake {
+            log,
+            records,
+            config_src,
+            table,
+            base,
+        }
     }
 
     #[test]
@@ -503,6 +662,7 @@ mod tests {
                 "other.example.net".into(),
             ],
             origin: "http://10.70.1.1:8480".into(),
+            ..SyncPlan::default()
         };
         let r = sync(&api, &plan).unwrap();
         assert_eq!(r.ingress_rules, 3);
@@ -521,7 +681,7 @@ mod tests {
         );
 
         let log = f.log.lock().unwrap().clone();
-        let (m, p, body) = &log[0];
+        let (m, p, body) = log.iter().find(|(m, _, _)| m == "PUT").unwrap();
         assert_eq!(
             (m.as_str(), p.as_str()),
             ("PUT", "/accounts/acc-1/cfd_tunnel/tun-1/configurations")
@@ -546,9 +706,97 @@ mod tests {
         );
         assert!(!recs.iter().any(|r| r["id"] == "r-old"));
 
-        // Second run: nothing to do.
+        // Second run: nothing to do, and the unchanged table is not rewritten.
+        let puts = |f: &Fake| {
+            f.log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, _, _)| m == "PUT")
+                .count()
+        };
+        let before = puts(&f);
         let r = sync(&api, &plan).unwrap();
         assert!(r.created.is_empty() && r.updated.is_empty() && r.deleted.is_empty());
+        assert!(r.table_unchanged);
+        assert_eq!(puts(&f), before);
+    }
+
+    fn plan_for(hosts: &[&str]) -> SyncPlan {
+        SyncPlan {
+            account: "acc-1".into(),
+            tunnel: "tun-1".into(),
+            hosts: hosts.iter().map(|h| (*h).to_string()).collect(),
+            origin: "http://10.70.1.1:8480".into(),
+            ..SyncPlan::default()
+        }
+    }
+
+    fn writes(f: &Fake) -> Vec<(String, String)> {
+        f.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _, _)| m != "GET")
+            .map(|(m, p, _)| (m.clone(), p.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_locally_managed_tunnel_is_refused_before_any_write() {
+        let f = fake();
+        *f.config_src.lock().unwrap() = "local".into();
+        let api = Api::new(&f.base, "api-tok");
+        let e = sync(&api, &plan_for(&["app.example.com"])).unwrap_err();
+        assert!(matches!(e, Error::Forbidden(_)), "{e}");
+        assert!(e.to_string().contains("locally managed"), "{e}");
+        assert!(writes(&f).is_empty(), "{:?}", writes(&f));
+    }
+
+    #[test]
+    fn a_denied_tunnel_is_refused_without_a_call() {
+        let f = fake();
+        let api = Api::new(&f.base, "api-tok");
+        let mut plan = plan_for(&["app.example.com"]);
+        plan.guards.deny_tunnels = vec!["tun-1".into()];
+        let e = sync(&api, &plan).unwrap_err();
+        assert!(e.to_string().contains("deny list"), "{e}");
+        assert!(f.log.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unclaimed_live_rows_are_refused_when_guarded() {
+        let f = fake();
+        *f.table.lock().unwrap() = vec![
+            json!({"hostname": "app.example.com", "service": "http://10.70.1.1:8480"}),
+            json!({"hostname": "pm.example.com", "service": "http://10.70.1.1:8480"}),
+            json!({"service": "http_status:404"}),
+        ];
+        let api = Api::new(&f.base, "api-tok");
+        let mut plan = plan_for(&["app.example.com"]);
+        plan.guards.refuse_unclaimed = true;
+        let e = sync(&api, &plan).unwrap_err();
+        assert!(e.to_string().contains("pm.example.com"), "{e}");
+        assert!(writes(&f).is_empty(), "{:?}", writes(&f));
+
+        // Unguarded, the same table is replaced and the report names the loss.
+        plan.guards.refuse_unclaimed = false;
+        let r = sync(&api, &plan).unwrap();
+        assert_eq!(r.table_removed, vec!["pm.example.com"]);
+    }
+
+    #[test]
+    fn plan_mode_reports_and_writes_nothing() {
+        let f = fake();
+        let api = Api::new(&f.base, "api-tok");
+        let mut plan = plan_for(&["app.example.com"]);
+        plan.mode = Mode::Plan;
+        let r = sync(&api, &plan).unwrap();
+        assert!(r.planned);
+        assert_eq!(r.table_added, vec!["app.example.com"]);
+        assert_eq!(r.created, vec!["app.example.com"]);
+        assert_eq!(r.deleted, vec!["old.example.com"]);
+        assert!(writes(&f).is_empty(), "{:?}", writes(&f));
     }
 
     #[test]
