@@ -23,6 +23,11 @@ ignore = [
     # x25519 and ssh recipients and holds no P-256 key; no age release takes
     # the fixed crypto-bigint 0.7 yet.
     { id = "RUSTSEC-2026-0387", reason = "isb uses no P-256 age recipients or keys" },
+    # curve25519-dalek 4 (via age and x25519-dalek, both on ^4): wrong
+    # scalar multiplication on the AVX-512 backend, which 4.x only selects
+    # when built with nightly on an AVX-512 CPU. isb builds on stable, so it
+    # runs the serial or AVX2 backend.
+    { id = "RUSTSEC-2026-0620", reason = "isb builds on stable, which never selects curve25519-dalek 4's AVX-512 backend" },
 ]
 
 [licenses]
