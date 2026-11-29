@@ -602,7 +602,9 @@ pub(crate) fn ingress_status(json: bool) -> Result<u8> {
             } else {
                 "not deployed"
             },
-            if t["api_managed"] == true {
+            if t["platform_managed"] == true {
+                "rules and DNS managed by isb with the platform's credential"
+            } else if t["api_managed"] == true {
                 "rules and DNS managed by isb"
             } else {
                 "rules and DNS set in the Cloudflare dashboard"
@@ -612,13 +614,60 @@ pub(crate) fn ingress_status(json: bool) -> Result<u8> {
                 .map(|e| format!(": {e}"))
                 .unwrap_or_default()
         );
+        if let Some(line) = sync_summary(&t["last_sync"]) {
+            eprintln!("  {line}");
+        }
     }
     Ok(0)
+}
+
+/// One line for a tunnel's last sync or plan: what its table and DNS
+/// gain and lose. `None` when it changed nothing.
+fn sync_summary(r: &serde_json::Value) -> Option<String> {
+    let list = |k: &str| -> Vec<String> {
+        r[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    let mut parts = Vec::new();
+    for (k, label) in [
+        ("table_added", "table +"),
+        ("table_removed", "table -"),
+        ("created", "DNS +"),
+        ("updated", "DNS ~"),
+        ("deleted", "DNS -"),
+    ] {
+        let v = list(k);
+        if !v.is_empty() {
+            parts.push(format!("{label}{}", v.join(" ")));
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let verb = if r["planned"] == true {
+        "plan, nothing written"
+    } else {
+        "last sync"
+    };
+    Some(format!("{verb}: {}", parts.join("; ")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_says_it_wrote_nothing() {
+        let r = serde_json::json!({"planned": true, "table_removed": ["pm.example.com"], "created": []});
+        assert_eq!(
+            sync_summary(&r).unwrap(),
+            "plan, nothing written: table -pm.example.com"
+        );
+        assert!(sync_summary(&serde_json::json!({"planned": false})).is_none());
+    }
 
     #[test]
     fn cloudflare_account_tokens_come_from_credentials() {
