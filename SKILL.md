@@ -1,6 +1,6 @@
 ---
 name: isb
-description: >
+description: >-
   Create and manage declarative incus sandboxes (system containers and VMs) and
   run apps on the isb platform: an isb.yaml compose file, the isb CLI, the
   Python (isb-sdk) or TypeScript (@execution-associates/isb) SDK, or isb serve's

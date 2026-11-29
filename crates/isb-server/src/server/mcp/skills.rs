@@ -139,7 +139,10 @@ fn frontmatter(md: &[u8]) -> Result<Value> {
         .map(|(i, _)| i)
         .find(|&i| matches!(rest[i + 4..].chars().next(), None | Some('\n' | '\r')))
         .ok_or_else(bad)?;
-    let v: Value = serde_yaml_ng::from_str(&rest[..end])
+    // Up to and including the newline before the closing `---`: a `>` or
+    // `|` block on the last key keeps that newline, as every host parses it,
+    // and hosts refuse a skill whose listed frontmatter differs from theirs.
+    let v: Value = serde_yaml_ng::from_str(&rest[..=end])
         .map_err(|e| Error::invalid(format!("SKILL.md frontmatter: {e}")))?;
     if !v.is_object() {
         return Err(bad());
@@ -441,6 +444,14 @@ mod tests {
             s.entry()["frontmatter"],
             json!({"name": "isb", "description": "Two lines.\n", "license": "MIT", "metadata": {"k": "v"}})
         );
+    }
+
+    #[test]
+    fn a_block_scalar_on_the_last_key_keeps_its_newline() {
+        let s = Skill::new([("SKILL.md", "---\nname: a\ndescription: >\n  d\n---\n")]).unwrap();
+        assert_eq!(s.entry()["frontmatter"]["description"], "d\n");
+        let s = Skill::new([("SKILL.md", "---\nname: a\ndescription: >-\n  d\n---\n")]).unwrap();
+        assert_eq!(s.entry()["frontmatter"]["description"], "d");
     }
 
     #[test]
