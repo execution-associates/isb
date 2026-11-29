@@ -80,6 +80,9 @@ pub(super) struct Settings {
     /// `off`, `plan` or `sync`.
     #[serde(default)]
     pub cloudflare_manage: Option<String>,
+    /// Hostnames published without Access on a platform-managed tunnel.
+    #[serde(default)]
+    pub cloudflare_public: Option<Vec<String>>,
 }
 
 impl Settings {
@@ -185,6 +188,7 @@ impl Settings {
                 .cloudflare_manage
                 .as_ref()
                 .map(|s| s.trim().to_string()),
+            cloudflare_public: self.cloudflare_public.clone(),
         })
     }
 }
@@ -271,7 +275,8 @@ fn settings_props() -> Value {
         "ingress": {"type": "string", "enum": ["caddy", "cloudflare-tunnel"], "description": "How the org's domains are reached: caddy (the server's public listeners) or cloudflare-tunnel (the org's own tunnel, token in its secret cloudflare-tunnel-token)."},
         "cloudflare_account": {"type": "string", "description": "Cloudflare account id for the tunnel's API calls (default: the tunnel token's); \"\" clears it."},
         "cloudflare_zone": {"type": "string", "description": "Cloudflare zone id the org's hostnames are in (default: looked up per hostname); \"\" clears it."},
-        "cloudflare_manage": {"type": "string", "enum": ["off", "plan", "sync"], "description": "Whether isb writes the org's tunnel table, CNAMEs and Access with the platform's Cloudflare credential for the tunnel's account (isb serve --cloudflare-account): off; plan, which reports the difference against the live tunnel and writes nothing; or sync. The org never sees the credential."}
+        "cloudflare_manage": {"type": "string", "enum": ["off", "plan", "sync"], "description": "Whether isb writes the org's tunnel table, CNAMEs and Access with the platform's Cloudflare credential for the tunnel's account (isb serve --cloudflare-account): off; plan, which reports the difference against the live tunnel and writes nothing; or sync. The org never sees the credential."},
+        "cloudflare_public": {"type": "array", "items": {"type": "string"}, "description": "Hostnames (exact, or *.suffix for one label) a platform-managed tunnel publishes without a Cloudflare Access application. Every other new hostname waits until an Access application covers it. Replaces the list; [] clears it."}
     })
 }
 
@@ -474,6 +479,7 @@ mod tests {
             cloudflare_account: None,
             cloudflare_zone: None,
             cloudflare_manage: None,
+            cloudflare_public: vec![],
             dns_dir: None,
             instances: 0,
         }

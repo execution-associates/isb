@@ -638,6 +638,7 @@ fn sync_summary(r: &serde_json::Value) -> Option<String> {
         ("created", "DNS +"),
         ("updated", "DNS ~"),
         ("deleted", "DNS -"),
+        ("unprotected", "no Access: "),
     ] {
         let v = list(k);
         if !v.is_empty() {

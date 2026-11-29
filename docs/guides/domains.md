@@ -239,6 +239,15 @@ isb serve --ingress-tunnels ...                                    # or with pub
   claim, since replacing the table would delete a row someone else wrote.
   An org's own `cloudflare-api-token` for an account the server manages is
   refused.
+- **Access before a hostname is published.** A platform-managed sync adds
+  a new hostname to the tunnel, and its CNAME, only once a self-hosted
+  Cloudflare Access application covers it whole (a wildcard covers one
+  label; an application on one path does not count), unless a platform
+  admin declared it public: `isb org update acme --cloudflare-public
+  status.acme.com`. Until then it is listed as not published. isb reads
+  Access and never writes it; the applications are the org's to manage. A
+  hostname already live without one is kept and shown as `no Access` in
+  `isb ingress`, since withdrawing it would take it down.
 - Wildcards work here (Cloudflare holds the certificate), subject to the
   org's allowlist.
 

@@ -12,6 +12,7 @@ struct Kept {
     cf_account: String,
     cf_zone: String,
     cf_manage: String,
+    cf_public: String,
     udp: String,
 }
 
@@ -73,6 +74,14 @@ fn kept(opts: &OrgOptions, existing: Option<&Value>) -> Result<Kept> {
         }
         None => keep(KEY_CF_MANAGE),
     };
+    let cf_public = match &opts.cloudflare_public {
+        Some(p) => p
+            .iter()
+            .map(|s| check_domain_suffix(s))
+            .collect::<Result<Vec<_>>>()?
+            .join(" "),
+        None => keep(KEY_CF_PUBLIC),
+    };
     let udp = match &opts.udp {
         Some(u) => {
             for a in u {
@@ -89,6 +98,7 @@ fn kept(opts: &OrgOptions, existing: Option<&Value>) -> Result<Kept> {
         cf_account,
         cf_zone,
         cf_manage,
+        cf_public,
         udp,
     })
 }
@@ -376,6 +386,7 @@ fn project_config(org: &OrgId, k: &Kept, opts: &OrgOptions, existing: Option<&Va
         KEY_CF_ACCOUNT: k.cf_account,
         KEY_CF_ZONE: k.cf_zone,
         KEY_CF_MANAGE: k.cf_manage,
+        KEY_CF_PUBLIC: k.cf_public,
         // A stack's UDP ports are NAT proxy devices: allowed in the project
         // once the org has any, and kept to them by `check_proxies`.
         "restricted.devices.proxy": if k.udp.is_empty() { "block" } else { "allow" },
@@ -710,6 +721,7 @@ mod tests {
             cf_account: String::new(),
             cf_zone: String::new(),
             cf_manage: String::new(),
+            cf_public: String::new(),
             udp: String::new(),
         }
     }

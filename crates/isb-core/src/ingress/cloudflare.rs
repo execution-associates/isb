@@ -104,6 +104,9 @@ pub struct SyncReport {
     pub table_removed: Vec<String>,
     /// The table already said exactly this, so it was not written.
     pub table_unchanged: bool,
+    /// Live hostnames no Access application covers and not declared public:
+    /// kept, since removing them would take them down, and reported.
+    pub unprotected: Vec<String>,
 }
 
 /// How far [`sync`] may go.
@@ -128,6 +131,44 @@ pub struct Guards {
     /// The table is replaced whole, so such a row would be deleted, and it was
     /// written by someone else.
     pub refuse_unclaimed: bool,
+    /// Publish a hostname only once a self-hosted Access application covers
+    /// it, unless it is in [`SyncPlan::public`]. A hostname whose route went
+    /// out first is a window in which the origin answers anyone.
+    pub require_access: bool,
+}
+
+/// Whether `pattern` (an exact hostname, or `*.suffix` for one label)
+/// names `host`.
+fn host_matches(pattern: &str, host: &str) -> bool {
+    match pattern.strip_prefix("*.") {
+        Some(suffix) => host
+            .strip_suffix(suffix)
+            .and_then(|l| l.strip_suffix('.'))
+            .is_some_and(|label| !label.is_empty() && !label.contains('.')),
+        None => pattern == host,
+    }
+}
+
+/// The hostnames an Access application covers whole: the host part of each
+/// of its domains whose path is empty or `*`. An application on one path
+/// leaves the rest of the host open, so it does not count.
+fn covered_hosts(app: &Value) -> Vec<String> {
+    let mut domains: Vec<&str> = app["self_hosted_domains"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if let Some(d) = app["domain"].as_str() {
+        domains.push(d);
+    }
+    domains
+        .into_iter()
+        .filter_map(|d| {
+            let (host, path) = d.split_once('/').unwrap_or((d, ""));
+            matches!(path, "" | "*").then(|| host.to_ascii_lowercase())
+        })
+        .collect()
 }
 
 impl Api {
@@ -199,6 +240,32 @@ impl Api {
             return Err(fail(format!("HTTP {status}: {}", errs.join("; "))));
         }
         Ok(v["result"].clone())
+    }
+
+    /// Every hostname pattern the account's self-hosted Access applications
+    /// cover whole ([`covered_hosts`]).
+    pub fn access_hosts(&self, account: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for page in 1.. {
+            let r = self.call(
+                "GET",
+                &format!(
+                    "/accounts/{}/access/apps?per_page=100&page={page}",
+                    seg(account)
+                ),
+                None,
+            )?;
+            let apps = r.as_array().cloned().unwrap_or_default();
+            for a in &apps {
+                if a["type"] == "self_hosted" {
+                    out.extend(covered_hosts(a));
+                }
+            }
+            if apps.len() < 100 {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Replace the tunnel's ingress rules: each hostname to `origin`, then
@@ -317,6 +384,9 @@ pub struct SyncPlan {
     pub origin: String,
     pub mode: Mode,
     pub guards: Guards,
+    /// Hostname patterns published without Access, as a platform admin
+    /// declared them (`isb org update --cloudflare-public`).
+    pub public: Vec<String>,
 }
 
 /// The guards, then the tunnel's table: refuses, or writes it (unless it is
@@ -337,6 +407,32 @@ fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<Stri
     hosts.dedup();
     let live = api.ingress(&plan.account, &plan.tunnel)?;
     let live_hosts: Vec<String> = live.iter().filter_map(|(h, _)| h.clone()).collect();
+    if plan.guards.require_access {
+        let covered = api.access_hosts(&plan.account)?;
+        let protected = |h: &str| {
+            plan.public
+                .iter()
+                .chain(&covered)
+                .any(|p| host_matches(p, h))
+        };
+        let mut withheld = Vec::new();
+        for h in &hosts {
+            if protected(h) {
+                continue;
+            }
+            if live_hosts.contains(h) {
+                report.unprotected.push(h.clone());
+            } else {
+                withheld.push(h.clone());
+            }
+        }
+        for h in &withheld {
+            report.skipped.push(format!(
+                "{h}: not published: no Access application covers it and it is not declared public"
+            ));
+        }
+        hosts.retain(|h| !withheld.contains(h));
+    }
     report.table_removed = live_hosts
         .iter()
         .filter(|h| !hosts.contains(h))
@@ -581,6 +677,11 @@ mod tests {
                         rs.lock().unwrap().retain(|r| r["id"] != json!(id));
                         json!({"id": id})
                     }
+                    ("GET", "/accounts/acc-1/access/apps") => json!([
+                        {"type": "self_hosted", "domain": "app.example.com", "self_hosted_domains": ["app.example.com", "*.apps.example.com"]},
+                        {"type": "self_hosted", "domain": "half.example.com/admin"},
+                        {"type": "bookmark", "domain": "bm.example.com"},
+                    ]),
                     ("GET", "/accounts/acc-1/cfd_tunnel/tun-1") => {
                         json!({"id": "tun-1", "config_src": cs.lock().unwrap().clone()})
                     }
@@ -783,6 +884,63 @@ mod tests {
         plan.guards.refuse_unclaimed = false;
         let r = sync(&api, &plan).unwrap();
         assert_eq!(r.table_removed, vec!["pm.example.com"]);
+    }
+
+    #[test]
+    fn hosts_are_matched_exactly_or_by_one_wildcard_label() {
+        assert!(host_matches("a.example.com", "a.example.com"));
+        assert!(host_matches("*.example.com", "a.example.com"));
+        assert!(!host_matches("*.example.com", "a.b.example.com"));
+        assert!(!host_matches("*.example.com", "example.com"));
+        assert!(!host_matches("*.example.com", "xexample.com"));
+    }
+
+    #[test]
+    fn a_new_hostname_waits_for_its_access_application() {
+        let f = fake();
+        *f.table.lock().unwrap() = vec![
+            json!({"hostname": "open.example.com", "service": "http://10.70.1.1:8480"}),
+            json!({"service": "http_status:404"}),
+        ];
+        let api = Api::new(&f.base, "api-tok");
+        let mut plan = plan_for(&[
+            "app.example.com",    // covered by an application
+            "x.apps.example.com", // covered by its wildcard
+            "half.example.com",   // only /admin is covered
+            "bm.example.com",     // a bookmark protects nothing
+            "pub.example.com",    // declared public
+            "open.example.com",   // already live, unprotected
+        ]);
+        plan.guards.require_access = true;
+        plan.public = vec!["pub.example.com".into()];
+        let r = sync(&api, &plan).unwrap();
+        let table: Vec<String> = f
+            .table
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["hostname"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(
+            table,
+            vec![
+                "app.example.com",
+                "open.example.com",
+                "pub.example.com",
+                "x.apps.example.com"
+            ]
+        );
+        assert_eq!(r.unprotected, vec!["open.example.com"]);
+        for h in ["half.example.com", "bm.example.com"] {
+            assert!(
+                r.skipped
+                    .iter()
+                    .any(|s| s.starts_with(&format!("{h}: not published"))),
+                "{:?}",
+                r.skipped
+            );
+            assert!(!r.created.contains(&h.to_string()), "no CNAME for {h}");
+        }
     }
 
     #[test]

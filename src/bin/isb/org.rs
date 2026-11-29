@@ -99,6 +99,11 @@ pub(crate) enum OrgCmd {
         /// write nothing) or `sync`.
         #[arg(long, value_name = "off|plan|sync")]
         cloudflare_manage: Option<String>,
+        /// A hostname (exact, or *.suffix) a platform-managed tunnel
+        /// publishes without an Access application (repeatable). Replaces
+        /// the list; `none` clears it.
+        #[arg(long, value_name = "HOST")]
+        cloudflare_public: Vec<String>,
         #[arg(long)]
         json: bool,
     },
@@ -236,6 +241,7 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
             allow_egress,
             allow_udp,
             cloudflare_manage,
+            cloudflare_public,
             json,
         } => {
             let mut a = serde_json::json!({"org": OrgId::new(name)?});
@@ -264,7 +270,11 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
             if let Some(n) = default_cpus {
                 a["default_cpus"] = serde_json::json!(n);
             }
-            for (k, list) in [("egress", allow_egress), ("udp", allow_udp)] {
+            for (k, list) in [
+                ("egress", allow_egress),
+                ("udp", allow_udp),
+                ("cloudflare_public", cloudflare_public),
+            ] {
                 if !list.is_empty() {
                     let e: Vec<String> = if list == ["none"] { vec![] } else { list };
                     a[k] = serde_json::json!(e);

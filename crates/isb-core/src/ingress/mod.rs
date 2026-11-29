@@ -147,6 +147,8 @@ struct OrgIngress {
     zone: Option<String>,
     /// Set when isb manages the tunnel with the platform's credential.
     manage: Option<cloudflare::Mode>,
+    /// Hostnames published without Access when platform-managed.
+    public: Vec<String>,
     /// The bridge address (`10.64.3.1/24`), for the tunnel listener.
     subnet: Option<String>,
 }
@@ -464,6 +466,7 @@ impl Manager {
                 Some("sync") => Some(cloudflare::Mode::Sync),
                 _ => None,
             },
+            public: info.cloudflare_public,
             subnet: info.subnet,
         };
         self.state

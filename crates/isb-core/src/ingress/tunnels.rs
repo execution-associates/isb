@@ -132,7 +132,9 @@ impl Manager {
                         guards: cloudflare::Guards {
                             deny_tunnels: self.cfg.cloudflare_deny_tunnels.clone(),
                             refuse_unclaimed: c.platform,
+                            require_access: c.platform,
                         },
+                        public: oi.public.clone(),
                     },
                 )
             })();
