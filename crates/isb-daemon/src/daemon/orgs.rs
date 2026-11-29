@@ -77,6 +77,9 @@ pub(super) struct Settings {
     pub cloudflare_account: Option<String>,
     #[serde(default)]
     pub cloudflare_zone: Option<String>,
+    /// `off`, `plan` or `sync`.
+    #[serde(default)]
+    pub cloudflare_manage: Option<String>,
 }
 
 impl Settings {
@@ -178,6 +181,10 @@ impl Settings {
                 .as_ref()
                 .map(|s| s.trim().to_string()),
             cloudflare_zone: self.cloudflare_zone.as_ref().map(|s| s.trim().to_string()),
+            cloudflare_manage: self
+                .cloudflare_manage
+                .as_ref()
+                .map(|s| s.trim().to_string()),
         })
     }
 }
@@ -263,7 +270,8 @@ fn settings_props() -> Value {
         "domains": {"type": "array", "items": {"type": "string"}, "description": "Domain suffixes the org's services may serve: example.com allows it and every name under it, *.example.com wildcard hosts too. Replaces the list; [] clears it (any concrete name, no wildcards). The same as `isb org create --allow-domain`."},
         "ingress": {"type": "string", "enum": ["caddy", "cloudflare-tunnel"], "description": "How the org's domains are reached: caddy (the server's public listeners) or cloudflare-tunnel (the org's own tunnel, token in its secret cloudflare-tunnel-token)."},
         "cloudflare_account": {"type": "string", "description": "Cloudflare account id for the tunnel's API calls (default: the tunnel token's); \"\" clears it."},
-        "cloudflare_zone": {"type": "string", "description": "Cloudflare zone id the org's hostnames are in (default: looked up per hostname); \"\" clears it."}
+        "cloudflare_zone": {"type": "string", "description": "Cloudflare zone id the org's hostnames are in (default: looked up per hostname); \"\" clears it."},
+        "cloudflare_manage": {"type": "string", "enum": ["off", "plan", "sync"], "description": "Whether isb writes the org's tunnel table, CNAMEs and Access with the platform's Cloudflare credential for the tunnel's account (isb serve --cloudflare-account): off; plan, which reports the difference against the live tunnel and writes nothing; or sync. The org never sees the credential."}
     })
 }
 
@@ -465,6 +473,7 @@ mod tests {
             udp: vec![],
             cloudflare_account: None,
             cloudflare_zone: None,
+            cloudflare_manage: None,
             dns_dir: None,
             instances: 0,
         }

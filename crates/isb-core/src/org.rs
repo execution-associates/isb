@@ -125,6 +125,9 @@ const KEY_DOMAINS: &str = "user.isb.domains";
 const KEY_INGRESS: &str = "user.isb.ingress";
 const KEY_CF_ACCOUNT: &str = "user.isb.ingress.cloudflare.account";
 const KEY_CF_ZONE: &str = "user.isb.ingress.cloudflare.zone";
+/// Whether isb writes the org's tunnel table and DNS with the platform's
+/// Cloudflare credential: unset (off), `plan` or `sync`.
+const KEY_CF_MANAGE: &str = "user.isb.ingress.cloudflare.manage";
 const KEY_UDP: &str = "user.isb.udp";
 
 /// How an org's domains reach it: Caddy's public listeners (default) or the
@@ -177,6 +180,9 @@ pub struct OrgOptions {
     /// Cloudflare account and zone ids for the tunnel provider's API calls (`Some("")` clears).
     pub cloudflare_account: Option<String>,
     pub cloudflare_zone: Option<String>,
+    /// `off`, `plan` or `sync`: whether isb manages the org's tunnel with
+    /// the platform's credential for its account; `None` keeps.
+    pub cloudflare_manage: Option<String>,
     /// UDP ports (`IP:PORT`) the org's stacks may publish ([`allowed_udp`]);
     /// `Some(empty)` clears, `None` keeps.
     pub udp: Option<Vec<std::net::SocketAddr>>,
@@ -217,6 +223,10 @@ pub struct OrgInfo {
     pub cloudflare_account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cloudflare_zone: Option<String>,
+    /// `plan` or `sync` when isb manages the tunnel with the platform's
+    /// credential; absent when it does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloudflare_manage: Option<String>,
     /// The hosts directory the org's dnsmasq reads service names from, when
     /// service discovery is on.
     pub dns_dir: Option<String>,
@@ -644,6 +654,7 @@ fn info(base: &Client, org: OrgId, p: &Value) -> Result<OrgInfo> {
             .collect(),
         cloudflare_account: cfg.get(KEY_CF_ACCOUNT).filter(|s| !s.is_empty()).cloned(),
         cloudflare_zone: cfg.get(KEY_CF_ZONE).filter(|s| !s.is_empty()).cloned(),
+        cloudflare_manage: cfg.get(KEY_CF_MANAGE).filter(|s| !s.is_empty()).cloned(),
         dns_dir,
         instances,
     })

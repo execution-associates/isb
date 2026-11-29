@@ -11,6 +11,7 @@ struct Kept {
     ingress: String,
     cf_account: String,
     cf_zone: String,
+    cf_manage: String,
     udp: String,
 }
 
@@ -62,6 +63,16 @@ fn kept(opts: &OrgOptions, existing: Option<&Value>) -> Result<Kept> {
             )));
         }
     }
+    let cf_manage = match opts.cloudflare_manage.as_deref().map(str::trim) {
+        Some("off" | "") => String::new(),
+        Some(m @ ("plan" | "sync")) => m.to_string(),
+        Some(m) => {
+            return Err(Error::invalid(format!(
+                "cloudflare manage {m:?}: off, plan or sync"
+            )));
+        }
+        None => keep(KEY_CF_MANAGE),
+    };
     let udp = match &opts.udp {
         Some(u) => {
             for a in u {
@@ -77,6 +88,7 @@ fn kept(opts: &OrgOptions, existing: Option<&Value>) -> Result<Kept> {
         ingress,
         cf_account,
         cf_zone,
+        cf_manage,
         udp,
     })
 }
@@ -363,6 +375,7 @@ fn project_config(org: &OrgId, k: &Kept, opts: &OrgOptions, existing: Option<&Va
         KEY_INGRESS: k.ingress,
         KEY_CF_ACCOUNT: k.cf_account,
         KEY_CF_ZONE: k.cf_zone,
+        KEY_CF_MANAGE: k.cf_manage,
         // A stack's UDP ports are NAT proxy devices: allowed in the project
         // once the org has any, and kept to them by `check_proxies`.
         "restricted.devices.proxy": if k.udp.is_empty() { "block" } else { "allow" },
@@ -696,6 +709,7 @@ mod tests {
             ingress: INGRESS_CADDY.into(),
             cf_account: String::new(),
             cf_zone: String::new(),
+            cf_manage: String::new(),
             udp: String::new(),
         }
     }
@@ -731,6 +745,20 @@ mod tests {
         let c = project_config(&org, &kept_default(), &OrgOptions::default(), None);
         assert_eq!(c["restricted.devices.disk"], "managed");
         assert!(c.get("restricted.devices.disk.paths").is_none());
+    }
+
+    #[test]
+    fn cloudflare_manage_is_off_plan_or_sync_and_kept_when_unset() {
+        let set = |m: &str| OrgOptions {
+            cloudflare_manage: Some(m.into()),
+            ..Default::default()
+        };
+        assert_eq!(kept(&set("plan"), None).unwrap().cf_manage, "plan");
+        assert_eq!(kept(&set("off"), None).unwrap().cf_manage, "");
+        assert!(kept(&set("maybe"), None).is_err());
+        let existing = json!({"config": {KEY_CF_MANAGE: "sync"}});
+        let k = kept(&OrgOptions::default(), Some(&existing)).unwrap();
+        assert_eq!(k.cf_manage, "sync");
     }
 
     #[test]
