@@ -618,6 +618,15 @@ impl Controller {
             crate::plan::resolve(&s, &def.file.volumes, &host, &def.base_dir)?;
             published(spec)?;
             crate::ingress::domain::validate(svc, &spec.domains)?;
+            for (key, value) in &spec.env.vars {
+                if let Some(why) = super::credential::literal(value) {
+                    return Err(Error::invalid(format!(
+                        "service {svc}: environment {key} is {why}, written as a literal: \
+                         literal variables are plaintext instance config. Put it in a \
+                         secret and use `{key}: {{secret: NAME}}`"
+                    )));
+                }
+            }
         }
         super::ports::validate_udp(&self.inner.client, def, &self.definitions())
     }

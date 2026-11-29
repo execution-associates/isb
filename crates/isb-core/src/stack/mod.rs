@@ -19,6 +19,7 @@
 
 mod changes;
 pub mod controller;
+pub mod credential;
 pub mod deployments;
 pub mod failure;
 pub mod migrate;

@@ -234,6 +234,14 @@ is in the [isb.yaml reference](../reference/compose.md).
 `KEY: {secret: NAME}` delivers the value as the variable `KEY`. It must be
 text (UTF-8, no NUL); mount anything else as a file.
 
+A credential written straight into `environment:` as a literal is refused
+at deploy and by `stack_validate`, naming the variable and never its value:
+a URL with a password in it (`postgres://app:pw@db/app`), a private key, or
+a token by a prefix its issuer reserves (`ghp_`, `github_pat_`, `sk-`,
+`xoxb-`, `AKIA`, a JWT). A literal is plaintext instance config and stays
+in every deployment's history; make it a secret and use `KEY: {secret:
+NAME}`. Nothing is guessed from a variable's name.
+
 - **System images:** the variable is written only to the supervised command's
   0600 environment file in the guest (`/etc/isb/<service>.env`, the unit's
   `EnvironmentFile=`), and given to a foreground `isb up` command through
