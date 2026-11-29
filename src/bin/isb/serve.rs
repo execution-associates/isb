@@ -342,7 +342,20 @@ pub(crate) fn serve(ctx: &Ctx, a: ServeArgs) -> Result<u8> {
                     .map(PathBuf::from)
                     .as_deref(),
             )?;
-            i.cloudflare_deny_tunnels = a.cloudflare_deny_tunnel;
+            // A name here would never match the id the guard compares, and
+            // the guard would be off without a word.
+            i.cloudflare_deny_tunnels = a
+                .cloudflare_deny_tunnel
+                .iter()
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| {
+                    isb::org::check_tunnel_id(t).map_err(|_| {
+                        Error::Invalid(format!(
+                            "--cloudflare-deny-tunnel {t:?}: a tunnel id (UUID), not a name"
+                        ))
+                    })
+                })
+                .collect::<Result<_>>()?;
             i.cloudflare_tunnel_prefix = a.cloudflare_tunnel_prefix;
         }
         None if !a.cloudflare_account.is_empty() => {
@@ -607,13 +620,7 @@ pub(crate) fn ingress_status(json: bool) -> Result<u8> {
             } else {
                 "not deployed"
             },
-            if t["platform_managed"] == true {
-                "rules and DNS managed by isb with the platform's credential"
-            } else if t["api_managed"] == true {
-                "rules and DNS managed by isb"
-            } else {
-                "rules and DNS set in the Cloudflare dashboard"
-            },
+            tunnel_mode(t),
             t["error"]
                 .as_str()
                 .map(|e| format!(": {e}"))
@@ -624,6 +631,19 @@ pub(crate) fn ingress_status(json: bool) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+/// Who manages a tunnel's rules and DNS, as `isb ingress` says it.
+fn tunnel_mode(t: &serde_json::Value) -> &'static str {
+    if t["platform_managed"] == true && t["last_sync"]["planned"] == true {
+        "platform-managed, plan only: nothing written"
+    } else if t["platform_managed"] == true {
+        "rules and DNS managed by isb with the platform's credential"
+    } else if t["api_managed"] == true {
+        "rules and DNS managed by isb"
+    } else {
+        "rules and DNS set in the Cloudflare dashboard"
+    }
 }
 
 /// One line for a tunnel's last sync or plan: what its table and DNS

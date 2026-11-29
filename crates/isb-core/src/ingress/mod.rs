@@ -153,6 +153,8 @@ struct OrgIngress {
     manage: Option<cloudflare::Mode>,
     /// Hostnames published without Access when platform-managed.
     public: Vec<String>,
+    /// The tunnel a platform-managed sync may write.
+    tunnel_id: Option<String>,
     /// The bridge address (`10.64.3.1/24`), for the tunnel listener.
     subnet: Option<String>,
 }
@@ -173,6 +175,13 @@ pub struct TunnelStatus {
     pub platform_managed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_sync: Option<cloudflare::SyncReport>,
+    /// The settings the last sync ran with; a change makes the next one due.
+    #[serde(skip)]
+    pub sync_key: String,
+    /// The last sync was refused or withheld a hostname: retry soon, since
+    /// the fix (an Access application, a setting) is made outside isb.
+    #[serde(skip)]
+    pub retry_soon: bool,
     pub last_sync_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -471,6 +480,7 @@ impl Manager {
                 _ => None,
             },
             public: info.cloudflare_public,
+            tunnel_id: info.cloudflare_tunnel,
             subnet: info.subnet,
         };
         self.state

@@ -13,6 +13,7 @@ struct Kept {
     cf_zone: String,
     cf_manage: String,
     cf_public: String,
+    cf_tunnel: String,
     udp: String,
 }
 
@@ -82,6 +83,10 @@ fn kept(opts: &OrgOptions, existing: Option<&Value>) -> Result<Kept> {
             .join(" "),
         None => keep(KEY_CF_PUBLIC),
     };
+    let cf_tunnel = match &opts.cloudflare_tunnel {
+        Some(t) => check_tunnel_id(t)?,
+        None => keep(KEY_CF_TUNNEL),
+    };
     let udp = match &opts.udp {
         Some(u) => {
             for a in u {
@@ -99,6 +104,7 @@ fn kept(opts: &OrgOptions, existing: Option<&Value>) -> Result<Kept> {
         cf_zone,
         cf_manage,
         cf_public,
+        cf_tunnel,
         udp,
     })
 }
@@ -387,6 +393,7 @@ fn project_config(org: &OrgId, k: &Kept, opts: &OrgOptions, existing: Option<&Va
         KEY_CF_ZONE: k.cf_zone,
         KEY_CF_MANAGE: k.cf_manage,
         KEY_CF_PUBLIC: k.cf_public,
+        KEY_CF_TUNNEL: k.cf_tunnel,
         // A stack's UDP ports are NAT proxy devices: allowed in the project
         // once the org has any, and kept to them by `check_proxies`.
         "restricted.devices.proxy": if k.udp.is_empty() { "block" } else { "allow" },
@@ -596,6 +603,38 @@ fn set_default_profile(
     Ok(())
 }
 
+/// A tunnel id as Cloudflare writes one (a UUID), lowercased; `""` clears.
+pub fn check_tunnel_id(t: &str) -> Result<String> {
+    let t = t.trim().to_ascii_lowercase();
+    let shape = t.len() == 36
+        && t.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    if t.is_empty() || shape {
+        Ok(t)
+    } else {
+        Err(Error::invalid(format!(
+            "Cloudflare tunnel {t:?}: a tunnel id (UUID), not a name"
+        )))
+    }
+}
+
+/// Record the tunnel a platform-managed org may be synced into, touching no
+/// other setting.
+pub fn set_cloudflare_tunnel(base: &Client, org: &OrgId, id: &str) -> Result<()> {
+    let id = check_tunnel_id(id)?;
+    let h = host(base);
+    h.mutate(
+        "PATCH",
+        &format!("/1.0/projects/{}", encode_segment(&org.incus_project())),
+        Some(&json!({"config": {KEY_CF_TUNNEL: id}})),
+        &format!("record org {org}'s Cloudflare tunnel"),
+        h.get_timeouts().other,
+    )?;
+    Ok(())
+}
+
 /// Create an org, or bring an existing one in line with `opts`. The project's
 /// disk paths are `opts.bind_roots`.
 pub fn ensure(
@@ -722,6 +761,7 @@ mod tests {
             cf_zone: String::new(),
             cf_manage: String::new(),
             cf_public: String::new(),
+            cf_tunnel: String::new(),
             udp: String::new(),
         }
     }

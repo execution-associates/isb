@@ -49,6 +49,42 @@ fn credential(
     }
 }
 
+/// How soon a refused or withholding sync runs again.
+const RETRY_SOON: u64 = 60;
+
+/// The account and tunnel a sync may write. A platform-managed org's come
+/// from its settings, which only a platform admin (or isb itself) writes, and
+/// its token must name that same tunnel: the token is the org's own secret,
+/// and pointing the platform's credential at another org's tunnel would
+/// otherwise take nothing but rewriting it.
+fn target(oi: &OrgIngress, token: &cloudflare::TunnelToken) -> Result<(String, String)> {
+    if oi.manage.is_none() {
+        let account = oi.account.clone().unwrap_or_else(|| token.account.clone());
+        return Ok((account, token.tunnel.clone()));
+    }
+    let Some(account) = &oi.account else {
+        return Err(Error::Forbidden(
+            "cloudflare_manage needs cloudflare_account: the platform's credential is never chosen by the org's token".into(),
+        ));
+    };
+    let Some(tunnel) = &oi.tunnel_id else {
+        return Err(Error::Forbidden(
+            "cloudflare_manage needs cloudflare_tunnel, the tunnel id the org's sync may write"
+                .into(),
+        ));
+    };
+    if !tunnel.eq_ignore_ascii_case(&token.tunnel) || !account.eq_ignore_ascii_case(&token.account)
+    {
+        return Err(Error::Forbidden(format!(
+            "the org's {} names tunnel {} in account {}, not its recorded tunnel {tunnel} in {account}",
+            cloudflare::TOKEN_SECRET,
+            token.tunnel,
+            token.account
+        )));
+    }
+    Ok((account.clone(), tunnel.clone()))
+}
+
 impl Manager {
     /// A platform-managed org in `sync` without a tunnel token gets a new
     /// remotely managed tunnel, `<prefix><org>`, in its account, and the
@@ -85,13 +121,35 @@ impl Manager {
             )));
         }
         let api = cloudflare::Api::new(&self.cfg.cloudflare_api, token);
-        let tunnel_token = api.create_tunnel(account, &name)?;
+        // The id is recorded before the token is fetched, so a creation cut
+        // short resumes on the next pass instead of colliding with itself.
+        let id = match api.find_tunnel(account, &name)? {
+            Some(id)
+                if oi
+                    .tunnel_id
+                    .as_deref()
+                    .is_some_and(|t| t.eq_ignore_ascii_case(&id)) =>
+            {
+                id
+            }
+            Some(id) => {
+                return Err(Error::Forbidden(format!(
+                    "Cloudflare account {account} already has a tunnel named {name} ({id}) that is not this org's recorded tunnel; isb adopts no tunnel by name: record it with cloudflare_tunnel if it is the org's, or remove it"
+                )));
+            }
+            None => {
+                let id = api.new_tunnel(account, &name)?;
+                crate::org::set_cloudflare_tunnel(&self.client, org, &id)?;
+                id
+            }
+        };
+        let tunnel_token = api.tunnel_token(account, &id)?;
         self.secrets
             .set(org, cloudflare::TOKEN_SECRET, tunnel_token.as_bytes())?;
         ctl.note(
             "info",
             &crate::stack::qualified(org, cloudflare::TUNNEL_STACK),
-            format!("created the Cloudflare tunnel {name} in account {account}"),
+            format!("created the Cloudflare tunnel {name} ({id}) in account {account}"),
         );
         Ok(())
     }
@@ -154,15 +212,21 @@ impl Manager {
                 .collect();
             hosts.sort();
             hosts.dedup();
+            let key = format!(
+                "{:?}|{:?}|{:?}|{:?}|{:?}",
+                oi.manage, oi.account, oi.tunnel_id, oi.public, oi.zone
+            );
+            let every = if ts.retry_soon { RETRY_SOON } else { RESYNC };
             let due = ts.synced_hosts != hosts
-                || crate::stack::now_secs().saturating_sub(ts.last_sync_at) > RESYNC;
+                || ts.sync_key != key
+                || crate::stack::now_secs().saturating_sub(ts.last_sync_at) > every;
             if !due {
                 continue;
             }
             let r = (|| -> Result<cloudflare::SyncReport> {
                 let (tok, _) = self.secrets.get(org, cloudflare::TOKEN_SECRET)?;
                 let t = cloudflare::parse_token(&String::from_utf8_lossy(&tok))?;
-                let account = oi.account.clone().unwrap_or(t.account);
+                let (account, tunnel) = target(oi, &t)?;
                 let c = credential(
                     &account,
                     oi.manage,
@@ -174,7 +238,7 @@ impl Manager {
                     &api,
                     &cloudflare::SyncPlan {
                         account,
-                        tunnel: t.tunnel,
+                        tunnel,
                         zone: oi.zone.clone(),
                         hosts: hosts.clone(),
                         origin: ts.origin.clone().unwrap_or_default(),
@@ -189,6 +253,11 @@ impl Manager {
                 )
             })();
             ts.last_sync_at = crate::stack::now_secs();
+            ts.sync_key = key;
+            ts.retry_soon = match &r {
+                Ok(rep) => rep.skipped.iter().any(|s| s.contains(": not published")),
+                Err(e) => matches!(e, Error::Forbidden(_)),
+            };
             match r {
                 Ok(rep) => {
                     if !(rep.created.is_empty() && rep.updated.is_empty() && rep.deleted.is_empty())
@@ -340,5 +409,50 @@ mod credential_tests {
         let o = "org".to_string();
         let c = credential("acc", None, None, Some(&o)).unwrap();
         assert_eq!((c.mode, c.platform), (cloudflare::Mode::Sync, false));
+    }
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    fn token(account: &str, tunnel: &str) -> cloudflare::TunnelToken {
+        cloudflare::TunnelToken {
+            account: account.into(),
+            tunnel: tunnel.into(),
+        }
+    }
+
+    fn managed(account: Option<&str>, tunnel: Option<&str>) -> OrgIngress {
+        OrgIngress {
+            manage: Some(cloudflare::Mode::Sync),
+            account: account.map(str::to_string),
+            tunnel_id: tunnel.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_managed_org_writes_only_its_recorded_tunnel() {
+        let t = token("acc", "tun-a");
+        assert_eq!(
+            target(&managed(Some("acc"), Some("TUN-A")), &t).unwrap(),
+            ("acc".to_string(), "TUN-A".to_string())
+        );
+        // A token rewritten to another org's tunnel.
+        let e = target(&managed(Some("acc"), Some("tun-a")), &token("acc", "tun-b")).unwrap_err();
+        assert!(matches!(e, Error::Forbidden(_)), "{e}");
+        // Nothing recorded, or no account: refused, never taken from the token.
+        assert!(target(&managed(Some("acc"), None), &t).is_err());
+        assert!(target(&managed(None, Some("tun-a")), &t).is_err());
+    }
+
+    #[test]
+    fn an_unmanaged_org_keeps_using_its_token() {
+        let oi = OrgIngress::default();
+        assert_eq!(
+            target(&oi, &token("acc", "tun-a")).unwrap(),
+            ("acc".to_string(), "tun-a".to_string())
+        );
     }
 }

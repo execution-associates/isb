@@ -5,9 +5,13 @@
 //! history. A credential belongs in a secret (`KEY: {secret: NAME}`), so a
 //! deploy refuses a literal that is one beyond reasonable doubt: a URL with
 //! a password in it, a private key, or a token by a prefix its issuer
-//! reserves. Guesses by variable name or by randomness are left out on
+//! reserves. A JWT is not one: many are public by design (a Supabase anon
+//! key, an OIDC client's metadata). Guesses by variable name or by randomness are left out on
 //! purpose: they refuse ordinary settings, and a check people learn to work
 //! around protects nothing.
+
+use super::StackDef;
+use crate::error::{Error, Result};
 
 /// A token prefix its issuer reserves: the prefix, the fewest characters
 /// that follow it, which characters those are, and what it is.
@@ -28,11 +32,11 @@ pub fn literal(value: &str) -> Option<&'static str> {
         ("ghp_", 20, ALNUM, "a GitHub token"),
         ("gho_", 20, ALNUM, "a GitHub token"),
         ("github_pat_", 20, B64URL, "a GitHub token"),
-        ("sk-", 20, B64URL, "an API secret key"),
+        ("sk-proj-", 20, B64URL, "an OpenAI API key"),
+        ("sk-ant-", 20, B64URL, "an Anthropic API key"),
+        ("sk_live_", 20, ALNUM, "a Stripe secret key"),
         ("xoxb-", 10, B64URL, "a Slack token"),
-        ("xoxp-", 10, B64URL, "a Slack token"),
         ("AKIA", 16, UPPER_DIGIT, "an AWS access key"),
-        ("eyJ", 10, B64URL, ""),
     ];
     for (prefix, min, class, why) in tokens {
         for (i, _) in value.match_indices(prefix) {
@@ -41,11 +45,7 @@ pub fn literal(value: &str) -> Option<&'static str> {
             }
             let rest = &value[i + prefix.len()..];
             let run = rest.chars().take_while(|c| class(*c)).count();
-            if prefix == "eyJ" {
-                if jwt(rest) {
-                    return Some("a signed token (JWT)");
-                }
-            } else if run >= min && (prefix != "AKIA" || run == 16) {
+            if run >= min && (prefix != "AKIA" || run == 16) {
                 return Some(why);
             }
         }
@@ -67,13 +67,28 @@ fn url_with_password(value: &str) -> bool {
     })
 }
 
-/// The rest of a JWT after its `eyJ`: three base64url parts, the first two
-/// of ten characters or more.
-fn jwt(rest: &str) -> bool {
-    let b64 = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    let token: String = rest.chars().take_while(|c| b64(*c) || *c == '.').collect();
-    let parts: Vec<&str> = token.split('.').collect();
-    parts.len() >= 3 && parts[0].len() >= 7 && parts[1].len() >= 10 && !parts[2].is_empty()
+/// Refuse a credential written into `environment:` as a literal
+/// ([`literal`]) that the running definition does not
+/// already have under the same service and variable. One already deployed
+/// is left to its owner to move into a secret, rather than failing the next
+/// automatic deploy of an app nobody is watching.
+pub(crate) fn new_literals(def: &StackDef, running: Option<&StackDef>) -> Result<()> {
+    for (svc, spec) in &def.file.services {
+        let before = running.and_then(|r| r.file.services.get(svc));
+        for (key, value) in &spec.env.vars {
+            if before.and_then(|b| b.env.vars.get(key)) == Some(value) {
+                continue;
+            }
+            if let Some(why) = literal(value) {
+                return Err(Error::invalid(format!(
+                    "service {svc}: environment {key} is {why}, written as a literal: \
+                     literal variables are plaintext instance config. Put it in a \
+                     secret and use `{key}: {{secret: NAME}}`"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -88,8 +103,9 @@ mod tests {
             "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----",
             "ghp_0123456789abcdefghijABCDEFGHIJ",
             "Bearer sk-proj-abcdefghijklmnopqrstuvwxyz",
+            "sk-ant-api03-abcdefghijklmnopqrstuvwxyz",
+            concat!("sk_", "live_", "0123456789abcdefghijABCD"),
             "AKIAIOSFODNN7EXAMPLE",
-            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
         ] {
             assert!(literal(v).is_some(), "{v}");
         }
@@ -105,7 +121,8 @@ mod tests {
             "disk-ghp_",
             "task-sk-1",
             "AKIAIOSFODNN7EXAMPLEXX",
-            "eyJ",
+            "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+            "sk-production-cluster-eu-west",
             "s3cret-but-not-recognisable",
             "mailto:someone@example.com",
         ] {

@@ -237,10 +237,12 @@ text (UTF-8, no NUL); mount anything else as a file.
 A credential written straight into `environment:` as a literal is refused
 at deploy and by `stack_validate`, naming the variable and never its value:
 a URL with a password in it (`postgres://app:pw@db/app`), a private key, or
-a token by a prefix its issuer reserves (`ghp_`, `github_pat_`, `sk-`,
-`xoxb-`, `AKIA`, a JWT). A literal is plaintext instance config and stays
-in every deployment's history; make it a secret and use `KEY: {secret:
-NAME}`. Nothing is guessed from a variable's name.
+a token by a prefix its issuer reserves (`ghp_`, `gho_`, `github_pat_`,
+`sk-proj-`, `sk-ant-`, `sk_live_`, `xoxb-`, `AKIA`). A literal is plaintext
+instance config and stays in every deployment's history; make it a secret
+and use `KEY: {secret: NAME}`. Only a new literal is refused: one the running
+stack already has under the same variable still deploys. Nothing is guessed
+from a variable's name, and a JWT is not refused, since many are public.
 
 - **System images:** the variable is written only to the supervised command's
   0600 environment file in the guest (`/etc/isb/<service>.env`, the unit's

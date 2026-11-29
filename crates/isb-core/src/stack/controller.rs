@@ -597,6 +597,7 @@ impl Controller {
         self.validate(def)?;
         let mut def = def.clone();
         let old = self.get_def(&def.qualified()).ok();
+        super::credential::new_literals(&def, old.as_deref())?;
         self.pin_images(&mut def, old.as_deref())?;
         diff(old.as_deref(), &def)
     }
@@ -618,15 +619,6 @@ impl Controller {
             crate::plan::resolve(&s, &def.file.volumes, &host, &def.base_dir)?;
             published(spec)?;
             crate::ingress::domain::validate(svc, &spec.domains)?;
-            for (key, value) in &spec.env.vars {
-                if let Some(why) = super::credential::literal(value) {
-                    return Err(Error::invalid(format!(
-                        "service {svc}: environment {key} is {why}, written as a literal: \
-                         literal variables are plaintext instance config. Put it in a \
-                         secret and use `{key}: {{secret: NAME}}`"
-                    )));
-                }
-            }
         }
         super::ports::validate_udp(&self.inner.client, def, &self.definitions())
     }
@@ -637,6 +629,7 @@ impl Controller {
         self.validate(&def)?;
         // Before the edit lock: a registry can take its time to answer.
         let running = self.get_def(&def.qualified()).ok();
+        super::credential::new_literals(&def, running.as_deref())?;
         self.pin_images(&mut def, running.as_deref())?;
         let _g = self.inner.edit.lock().unwrap();
         let old = self

@@ -104,6 +104,13 @@ pub(crate) enum OrgCmd {
         /// the list; `none` clears it.
         #[arg(long, value_name = "HOST")]
         cloudflare_public: Vec<String>,
+        /// The tunnel id a platform-managed sync may write (`""` clears);
+        /// isb records it itself when it creates the tunnel.
+        #[arg(long, value_name = "ID")]
+        cloudflare_tunnel: Option<String>,
+        /// The Cloudflare account its tunnel is in (`""` clears).
+        #[arg(long, value_name = "ID")]
+        cloudflare_account: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -242,11 +249,19 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
             allow_udp,
             cloudflare_manage,
             cloudflare_public,
+            cloudflare_tunnel,
+            cloudflare_account,
             json,
         } => {
             let mut a = serde_json::json!({"org": OrgId::new(name)?});
-            if let Some(m) = cloudflare_manage {
-                a["cloudflare_manage"] = serde_json::json!(m);
+            for (k, v) in [
+                ("cloudflare_manage", cloudflare_manage),
+                ("cloudflare_tunnel", cloudflare_tunnel),
+                ("cloudflare_account", cloudflare_account),
+            ] {
+                if let Some(v) = v {
+                    a[k] = serde_json::json!(v);
+                }
             }
             for (k, v) in [("cpus", cpus), ("instances", instances)] {
                 if let Some(v) = v {
