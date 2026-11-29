@@ -60,6 +60,9 @@ pub struct IngressConfig {
     pub cloudflare_accounts: BTreeMap<String, String>,
     /// Tunnels isb never writes, whoever's token (`--cloudflare-deny-tunnel`).
     pub cloudflare_deny_tunnels: Vec<String>,
+    /// What a tunnel isb creates for a platform-managed org is called:
+    /// this, then the org's name (`--cloudflare-tunnel-prefix`).
+    pub cloudflare_tunnel_prefix: String,
 }
 
 impl Default for IngressConfig {
@@ -75,6 +78,7 @@ impl Default for IngressConfig {
             cloudflare_api: cloudflare::API_BASE.into(),
             cloudflare_accounts: BTreeMap::new(),
             cloudflare_deny_tunnels: Vec::new(),
+            cloudflare_tunnel_prefix: "isb-".into(),
         }
     }
 }

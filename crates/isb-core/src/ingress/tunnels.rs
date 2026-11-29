@@ -50,6 +50,52 @@ fn credential(
 }
 
 impl Manager {
+    /// A platform-managed org in `sync` without a tunnel token gets a new
+    /// remotely managed tunnel, `<prefix><org>`, in its account, and the
+    /// token as its `cloudflare-tunnel-token`. In `plan` it is reported.
+    fn create_tunnel_if_missing(
+        &self,
+        ctl: &Controller,
+        org: &OrgId,
+        oi: &OrgIngress,
+    ) -> Result<()> {
+        let Some(mode) = oi.manage else { return Ok(()) };
+        match self.secrets.get(org, cloudflare::TOKEN_SECRET) {
+            Err(Error::NotFound(_)) => {}
+            Ok(_) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        let Some(account) = &oi.account else {
+            return Err(Error::invalid(format!(
+                "no {}: set the org's cloudflare_account so isb can create its tunnel",
+                cloudflare::TOKEN_SECRET
+            )));
+        };
+        let Some(token) = self.cfg.cloudflare_accounts.get(account) else {
+            return Err(Error::Forbidden(format!(
+                "no {} and isb serve holds no credential for Cloudflare account {account}",
+                cloudflare::TOKEN_SECRET
+            )));
+        };
+        let name = format!("{}{org}", self.cfg.cloudflare_tunnel_prefix);
+        if mode == cloudflare::Mode::Plan {
+            return Err(Error::invalid(format!(
+                "no {}: in sync, isb creates the tunnel {name} in account {account}",
+                cloudflare::TOKEN_SECRET
+            )));
+        }
+        let api = cloudflare::Api::new(&self.cfg.cloudflare_api, token);
+        let tunnel_token = api.create_tunnel(account, &name)?;
+        self.secrets
+            .set(org, cloudflare::TOKEN_SECRET, tunnel_token.as_bytes())?;
+        ctl.note(
+            "info",
+            &crate::stack::qualified(org, cloudflare::TUNNEL_STACK),
+            format!("created the Cloudflare tunnel {name} in account {account}"),
+        );
+        Ok(())
+    }
+
     /// Run each tunnel org's cloudflared stack, and sync its tunnel through
     /// the API when the org gave a token for it.
     #[expect(
@@ -79,6 +125,10 @@ impl Manager {
                 .map(|l| format!("http://{}", l.listen));
             if ts.origin.is_none() {
                 ts.error = Some("the org's bridge has no IPv4 address".into());
+                continue;
+            }
+            if let Err(e) = self.create_tunnel_if_missing(ctl, org, oi) {
+                ts.error = Some(e.to_string());
                 continue;
             }
             if let Err(e) = self.ensure_tunnel_stack(ctl, org) {
@@ -171,6 +221,7 @@ impl Manager {
             }
         }
         // Orgs that left the tunnel provider: their cloudflared goes.
+        // (Their tunnel stays in Cloudflare: deleting one is a person's call.)
         let gone: Vec<OrgId> = status
             .keys()
             .filter(|o| !orgs.get(*o).is_some_and(|oi| oi.tunnel))

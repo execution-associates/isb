@@ -239,6 +239,13 @@ isb serve --ingress-tunnels ...                                    # or with pub
   claim, since replacing the table would delete a row someone else wrote.
   An org's own `cloudflare-api-token` for an account the server manages is
   refused.
+- **A platform-managed org needs no tunnel of its own to start.** In
+  `sync`, an org with a `cloudflare_account` and no
+  `cloudflare-tunnel-token` gets a new remotely managed tunnel,
+  `isb-<org>` (`--cloudflare-tunnel-prefix`), with its token stored as
+  that secret; `plan` reports it. isb refuses when the account already has
+  a tunnel by that name rather than adopting it, and never deletes a
+  tunnel.
 - **Access before a hostname is published.** A platform-managed sync adds
   a new hostname to the tunnel, and its CNAME, only once a self-hosted
   Cloudflare Access application covers it whole (a wildcard covers one
@@ -269,7 +276,8 @@ Flags of `isb serve` (environment in brackets): `--ingress-http ADDR`
 (`ISB_INGRESS_PUBLIC_IP`), `--acme-ca` (`ISB_ACME_CA`), `--acme-email`
 (`ISB_ACME_EMAIL`), `--caddy-bin` (`ISB_CADDY_BIN`), `--cloudflare-account`
 (`ISB_CLOUDFLARE_ACCOUNTS`, comma-separated), `--cloudflare-deny-tunnel`
-(`ISB_CLOUDFLARE_DENY_TUNNELS`, comma-separated). The ingress is on when
+(`ISB_CLOUDFLARE_DENY_TUNNELS`, comma-separated), `--cloudflare-tunnel-prefix`
+(`ISB_CLOUDFLARE_TUNNEL_PREFIX`, `isb-`). The ingress is on when
 any of the first three is given; `ADDR` is `IP:PORT`, and `:443` means every
 address. All flags: [Configuration](../reference/configuration.md#daemon-flags).
 

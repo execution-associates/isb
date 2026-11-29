@@ -242,6 +242,44 @@ impl Api {
         Ok(v["result"].clone())
     }
 
+    /// A new remotely managed tunnel named `name`, and its token. Refused
+    /// when the account already has a tunnel by that name: isb adopts no
+    /// tunnel by name, since a name is not proof of whose it is.
+    pub fn create_tunnel(&self, account: &str, name: &str) -> Result<String> {
+        let existing = self.call(
+            "GET",
+            &format!(
+                "/accounts/{}/cfd_tunnel?is_deleted=false&name={}",
+                seg(account),
+                seg(name)
+            ),
+            None,
+        )?;
+        if let Some(t) = existing.as_array().and_then(|a| a.first()) {
+            return Err(Error::Forbidden(format!(
+                "Cloudflare account {account} already has a tunnel named {name} ({}); isb creates only new ones: give the org that tunnel's token as {TOKEN_SECRET}, or remove it",
+                t["id"].as_str().unwrap_or("?")
+            )));
+        }
+        let t = self.call(
+            "POST",
+            &format!("/accounts/{}/cfd_tunnel", seg(account)),
+            Some(&json!({"name": name, "config_src": "cloudflare"})),
+        )?;
+        let id = t["id"]
+            .as_str()
+            .ok_or_else(|| Error::Protocol("cloudflare: a created tunnel without an id".into()))?;
+        let token = self.call(
+            "GET",
+            &format!("/accounts/{}/cfd_tunnel/{}/token", seg(account), seg(id)),
+            None,
+        )?;
+        token
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| Error::Protocol(format!("cloudflare: no token for tunnel {id}")))
+    }
+
     /// Every hostname pattern the account's self-hosted Access applications
     /// cover whole ([`covered_hosts`]).
     pub fn access_hosts(&self, account: &str) -> Result<Vec<String>> {
@@ -677,6 +715,15 @@ mod tests {
                         rs.lock().unwrap().retain(|r| r["id"] != json!(id));
                         json!({"id": id})
                     }
+                    ("GET", "/accounts/acc-1/cfd_tunnel") => match param("name").as_deref() {
+                        Some("taken") => json!([{"id": "tun-9", "name": "taken"}]),
+                        _ => json!([]),
+                    },
+                    ("POST", "/accounts/acc-1/cfd_tunnel") => {
+                        assert_eq!(body["config_src"], "cloudflare");
+                        json!({"id": "tun-new", "name": body["name"]})
+                    }
+                    ("GET", "/accounts/acc-1/cfd_tunnel/tun-new/token") => json!("tok-new"),
                     ("GET", "/accounts/acc-1/access/apps") => json!([
                         {"type": "self_hosted", "domain": "app.example.com", "self_hosted_domains": ["app.example.com", "*.apps.example.com"]},
                         {"type": "self_hosted", "domain": "half.example.com/admin"},
@@ -884,6 +931,23 @@ mod tests {
         plan.guards.refuse_unclaimed = false;
         let r = sync(&api, &plan).unwrap();
         assert_eq!(r.table_removed, vec!["pm.example.com"]);
+    }
+
+    #[test]
+    fn a_tunnel_is_created_remotely_managed_and_never_adopted_by_name() {
+        let f = fake();
+        let api = Api::new(&f.base, "api-tok");
+        assert_eq!(api.create_tunnel("acc-1", "isb-acme").unwrap(), "tok-new");
+        let e = api.create_tunnel("acc-1", "taken").unwrap_err();
+        assert!(matches!(e, Error::Forbidden(_)), "{e}");
+        let posts = f
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _, _)| m == "POST")
+            .count();
+        assert_eq!(posts, 1, "nothing is created over an existing name");
     }
 
     #[test]

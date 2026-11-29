@@ -166,6 +166,10 @@ pub(crate) struct ServeArgs {
         value_name = "TUNNEL"
     )]
     pub(crate) cloudflare_deny_tunnel: Vec<String>,
+    /// What a tunnel isb creates for a platform-managed org is called: this,
+    /// then the org's name.
+    #[arg(long, env = "ISB_CLOUDFLARE_TUNNEL_PREFIX", default_value = "isb-")]
+    pub(crate) cloudflare_tunnel_prefix: String,
     /// The port each org's instances reach isb's API and MCP on, on the
     /// org bridge's address (docs/reference/http-api.md#the-org-api-listener).
     #[arg(long, env = "ISB_ORG_API_PORT", default_value_t = isb::daemon::org_api::DEFAULT_PORT)]
@@ -339,6 +343,7 @@ pub(crate) fn serve(ctx: &Ctx, a: ServeArgs) -> Result<u8> {
                     .as_deref(),
             )?;
             i.cloudflare_deny_tunnels = a.cloudflare_deny_tunnel;
+            i.cloudflare_tunnel_prefix = a.cloudflare_tunnel_prefix;
         }
         None if !a.cloudflare_account.is_empty() => {
             return Err(Error::Invalid(
