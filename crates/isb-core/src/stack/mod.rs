@@ -112,6 +112,17 @@ impl StackDef {
         qualified(&self.org, &self.name)
     }
 
+    /// Keep the forced-update counters of the deployed definition `old` for
+    /// every service this one does not force itself. A forced update survives a
+    /// redeploy that does not ask for one, and since the counter is part of a
+    /// service's revision, deploy and plan must both carry it, or every service
+    /// ever force-restarted plans as `update` while deploying it changes nothing.
+    pub(crate) fn carry_force(&mut self, old: &StackDef) {
+        for (k, v) in &old.force {
+            self.force.entry(k.clone()).or_insert(*v);
+        }
+    }
+
     /// The service's revision: a hash of what shapes its instances. Replica
     /// count, rollout settings and dependencies are left out, so changing
     /// them never replaces an instance. A secret counts by its binding
@@ -575,6 +586,34 @@ mod tests {
         let mut d = a.clone();
         d.force.insert("web".into(), 1);
         assert_ne!(a.revision("web").unwrap(), d.revision("web").unwrap());
+    }
+
+    #[test]
+    fn carried_force_keeps_an_unchanged_service_unchanged() {
+        // A redeploy of the same file after `stack redeploy --force` (force 4)
+        // arrives with no force of its own; carrying the counter keeps its
+        // revision, which is what plan and deploy compare.
+        let mut running = def("services:\n  web: {image: x}\n  db: {image: y}\n");
+        running.force.insert("web".into(), 4);
+        let mut again = def("services:\n  web: {image: x}\n  db: {image: y}\n");
+        assert_ne!(
+            running.revision("web").unwrap(),
+            again.revision("web").unwrap()
+        );
+        again.carry_force(&running);
+        assert_eq!(
+            running.revision("web").unwrap(),
+            again.revision("web").unwrap()
+        );
+        assert_eq!(
+            running.revision("db").unwrap(),
+            again.revision("db").unwrap()
+        );
+        // A force the new definition asks for itself wins.
+        let mut forced = def("services:\n  web: {image: x}\n  db: {image: y}\n");
+        forced.force.insert("web".into(), 5);
+        forced.carry_force(&running);
+        assert_eq!(forced.force["web"], 5);
     }
 
     #[test]

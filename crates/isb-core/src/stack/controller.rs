@@ -599,6 +599,9 @@ impl Controller {
         let old = self.get_def(&def.qualified()).ok();
         super::credential::new_literals(&def, old.as_deref())?;
         self.pin_images(&mut def, old.as_deref())?;
+        if let Some(old) = &old {
+            def.carry_force(old);
+        }
         diff(old.as_deref(), &def)
     }
 
@@ -643,10 +646,7 @@ impl Controller {
             let mut prev = (**old).clone();
             prev.previous = None;
             def.previous = Some(Box::new(prev));
-            // A forced update survives a redeploy that does not ask for one.
-            for (k, v) in &old.force {
-                def.force.entry(k.clone()).or_insert(*v);
-            }
+            def.carry_force(old);
         }
         let changes = diff(old.as_deref(), &def)?;
         self.inner.store.save(&def)?;
