@@ -308,7 +308,7 @@ impl Api {
     }
 
     /// Every hostname pattern the account's self-hosted Access applications
-    /// cover whole ([`covered_hosts`]).
+    /// cover whole (`covered_hosts`).
     pub fn access_hosts(&self, account: &str) -> Result<Vec<String>> {
         /// More pages than any account should have: a listing that does not
         /// end is an error, not a hang of the ingress loop.
