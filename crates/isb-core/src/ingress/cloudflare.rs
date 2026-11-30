@@ -379,9 +379,9 @@ impl Api {
         Ok(t["config_src"].as_str().unwrap_or_default().to_string())
     }
 
-    /// The tunnel's current table, `(hostname, service)` per rule; the
-    /// catch-all has no hostname.
-    pub fn ingress(&self, account: &str, tunnel: &str) -> Result<Vec<(Option<String>, String)>> {
+    /// The tunnel's current table, one [`LiveRule`] per rule; the catch-all
+    /// has no hostname.
+    pub fn ingress(&self, account: &str, tunnel: &str) -> Result<Vec<LiveRule>> {
         let c = self.call(
             "GET",
             &format!(
@@ -395,11 +395,16 @@ impl Api {
             .as_array()
             .into_iter()
             .flatten()
-            .map(|r| {
-                (
-                    r["hostname"].as_str().map(str::to_string),
-                    r["service"].as_str().unwrap_or_default().to_string(),
-                )
+            .map(|r| LiveRule {
+                host: r["hostname"].as_str().map(str::to_string),
+                path: r["path"]
+                    .as_str()
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string),
+                service: r["service"].as_str().unwrap_or_default().to_string(),
+                origin_request: r["originRequest"]
+                    .as_object()
+                    .is_some_and(|o| !o.is_empty()),
             })
             .collect())
     }
@@ -431,6 +436,96 @@ impl Api {
         )?;
         Ok(r.as_array().cloned().unwrap_or_default())
     }
+}
+
+/// One rule of a tunnel's live table, as far as isb compares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveRule {
+    pub host: Option<String>,
+    pub path: Option<String>,
+    pub service: String,
+    /// The rule carries `originRequest` settings.
+    pub origin_request: bool,
+}
+
+impl LiveRule {
+    /// How a refusal names the rule: hostname, path, then where it goes.
+    fn describe(&self) -> String {
+        let mut d = self.host.clone().unwrap_or_else(|| "(catch-all)".into());
+        if let Some(p) = &self.path {
+            d.push(' ');
+            d.push_str(p);
+        }
+        d.push_str(" -> ");
+        d.push_str(&self.service);
+        if self.origin_request {
+            d.push_str(" (with originRequest)");
+        }
+        d
+    }
+}
+
+/// isb writes one plain row per hostname to the org's origin and a 404
+/// catch-all. A row of any other shape (a path, another origin,
+/// `originRequest` settings) is someone else's, and replacing the table would
+/// drop it while its hostname stays, so comparing hostnames alone would not
+/// show the loss.
+fn foreign_rules(rules: &[LiveRule], origin: &str) -> Option<String> {
+    let odd: Vec<String> = rules
+        .iter()
+        .filter(|r| {
+            r.path.is_some()
+                || r.origin_request
+                || match &r.host {
+                    Some(_) => r.service != origin,
+                    None => r.service != "http_status:404",
+                }
+        })
+        .map(LiveRule::describe)
+        .collect();
+    (!odd.is_empty()).then(|| {
+        format!(
+            "its table has rules isb does not write (a path, another origin, or originRequest settings), which replacing the table would delete: {}",
+            odd.join(", ")
+        )
+    })
+}
+
+/// Keep only the hostnames an Access application covers or the org declares
+/// public. A live one that is neither stays, reported unprotected; a new one
+/// is withheld and reported skipped.
+fn withhold_unprotected(
+    api: &Api,
+    plan: &SyncPlan,
+    hosts: &mut Vec<String>,
+    live_hosts: &[String],
+    report: &mut SyncReport,
+) -> Result<()> {
+    let covered = api.access_hosts(&plan.account)?;
+    let protected = |h: &str| {
+        plan.public
+            .iter()
+            .chain(&covered)
+            .any(|p| host_matches(p, h))
+    };
+    let mut withheld = Vec::new();
+    for h in hosts.iter() {
+        if protected(h) {
+            continue;
+        }
+        if live_hosts.contains(h) {
+            report.unprotected.push(h.clone());
+        } else {
+            withheld.push(h.clone());
+        }
+    }
+    for h in &withheld {
+        report.skipped.push(format!(
+            "{h}: not published: no Access application covers it and it is not declared public"
+        ));
+    }
+    hosts.retain(|h| !withheld.contains(h));
+    Ok(())
 }
 
 /// Percent-encode a path or query segment.
@@ -484,33 +579,19 @@ fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<Stri
     let mut hosts = plan.hosts.clone();
     hosts.sort();
     hosts.dedup();
-    let live = api.ingress(&plan.account, &plan.tunnel)?;
+    let rules = api.ingress(&plan.account, &plan.tunnel)?;
+    if plan.guards.refuse_unclaimed {
+        if let Some(m) = foreign_rules(&rules, &plan.origin) {
+            return Err(refuse(m));
+        }
+    }
+    let live: Vec<(Option<String>, String)> = rules
+        .iter()
+        .map(|r| (r.host.clone(), r.service.clone()))
+        .collect();
     let live_hosts: Vec<String> = live.iter().filter_map(|(h, _)| h.clone()).collect();
     if plan.guards.require_access {
-        let covered = api.access_hosts(&plan.account)?;
-        let protected = |h: &str| {
-            plan.public
-                .iter()
-                .chain(&covered)
-                .any(|p| host_matches(p, h))
-        };
-        let mut withheld = Vec::new();
-        for h in &hosts {
-            if protected(h) {
-                continue;
-            }
-            if live_hosts.contains(h) {
-                report.unprotected.push(h.clone());
-            } else {
-                withheld.push(h.clone());
-            }
-        }
-        for h in &withheld {
-            report.skipped.push(format!(
-                "{h}: not published: no Access application covers it and it is not declared public"
-            ));
-        }
-        hosts.retain(|h| !withheld.contains(h));
+        withhold_unprotected(api, plan, &mut hosts, &live_hosts, report)?;
     }
     report.table_removed = live_hosts
         .iter()
@@ -578,7 +659,8 @@ fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<Stri
 /// configuration converts it to remotely managed, with no way back, and the
 /// cloudflared reading its config file stops being what routes it. With
 /// [`Guards::refuse_unclaimed`] it also refuses when the live table routes a
-/// hostname `plan.hosts` lacks. In [`Mode::Plan`] it reads all of that and
+/// hostname `plan.hosts` lacks, or has a rule isb would not write (a path,
+/// another origin, `originRequest` settings). In [`Mode::Plan`] it reads all of that and
 /// reports what it would change, writing nothing.
 pub fn sync(api: &Api, plan: &SyncPlan) -> Result<SyncReport> {
     let mut report = SyncReport {
@@ -1010,6 +1092,32 @@ mod tests {
         plan.guards.refuse_unclaimed = false;
         let r = sync(&api, &plan).unwrap();
         assert_eq!(r.table_removed, vec!["pm.example.com"]);
+    }
+
+    #[test]
+    fn a_rule_isb_does_not_write_is_refused_when_guarded() {
+        let row = |h: &str| json!({"hostname": h, "service": "http://10.70.1.1:8480"});
+        for odd in [
+            json!({"hostname": "app.example.com", "path": "^/_daemon/", "service": "http://10.70.1.40:34096"}),
+            json!({"hostname": "other.example.com", "service": "http://10.70.1.9:80"}),
+            json!({"hostname": "app.example.com", "service": "http://10.70.1.1:8480", "originRequest": {"noTLSVerify": true}}),
+        ] {
+            let f = fake();
+            *f.table.lock().unwrap() = vec![
+                odd.clone(),
+                row("app.example.com"),
+                json!({"service": "http_status:404"}),
+            ];
+            let api = Api::new(&f.base, "api-tok");
+            let mut plan = plan_for(&["app.example.com", "other.example.com"]);
+            plan.guards.refuse_unclaimed = true;
+            let e = sync(&api, &plan).unwrap_err();
+            assert!(
+                e.to_string().contains("rules isb does not write"),
+                "{odd}: {e}"
+            );
+            assert!(writes(&f).is_empty(), "{:?}", writes(&f));
+        }
     }
 
     #[test]
