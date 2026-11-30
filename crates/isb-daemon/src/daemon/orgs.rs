@@ -77,6 +77,15 @@ pub(super) struct Settings {
     pub cloudflare_account: Option<String>,
     #[serde(default)]
     pub cloudflare_zone: Option<String>,
+    /// `off`, `plan` or `sync`.
+    #[serde(default)]
+    pub cloudflare_manage: Option<String>,
+    /// Hostnames published without Access on a platform-managed tunnel.
+    #[serde(default)]
+    pub cloudflare_public: Option<Vec<String>>,
+    /// The tunnel id a platform-managed sync may write.
+    #[serde(default)]
+    pub cloudflare_tunnel: Option<String>,
 }
 
 impl Settings {
@@ -178,6 +187,15 @@ impl Settings {
                 .as_ref()
                 .map(|s| s.trim().to_string()),
             cloudflare_zone: self.cloudflare_zone.as_ref().map(|s| s.trim().to_string()),
+            cloudflare_manage: self
+                .cloudflare_manage
+                .as_ref()
+                .map(|s| s.trim().to_string()),
+            cloudflare_public: self.cloudflare_public.clone(),
+            cloudflare_tunnel: self
+                .cloudflare_tunnel
+                .as_ref()
+                .map(|s| s.trim().to_string()),
         })
     }
 }
@@ -263,7 +281,10 @@ fn settings_props() -> Value {
         "domains": {"type": "array", "items": {"type": "string"}, "description": "Domain suffixes the org's services may serve: example.com allows it and every name under it, *.example.com wildcard hosts too. Replaces the list; [] clears it (any concrete name, no wildcards). The same as `isb org create --allow-domain`."},
         "ingress": {"type": "string", "enum": ["caddy", "cloudflare-tunnel"], "description": "How the org's domains are reached: caddy (the server's public listeners) or cloudflare-tunnel (the org's own tunnel, token in its secret cloudflare-tunnel-token)."},
         "cloudflare_account": {"type": "string", "description": "Cloudflare account id for the tunnel's API calls (default: the tunnel token's); \"\" clears it."},
-        "cloudflare_zone": {"type": "string", "description": "Cloudflare zone id the org's hostnames are in (default: looked up per hostname); \"\" clears it."}
+        "cloudflare_zone": {"type": "string", "description": "Cloudflare zone id the org's hostnames are in (default: looked up per hostname); \"\" clears it."},
+        "cloudflare_manage": {"type": "string", "enum": ["off", "plan", "sync"], "description": "Whether isb writes the org's tunnel table and CNAMEs with the platform's Cloudflare credential for the tunnel's account (isb serve --cloudflare-account): off; plan, which reports the difference against the live tunnel and writes nothing; or sync. isb reads Cloudflare Access to decide what it may publish and never writes it. Needs cloudflare_account and cloudflare_tunnel. The org never sees the credential."},
+        "cloudflare_public": {"type": "array", "items": {"type": "string"}, "description": "Hostnames (exact, or *.suffix for one label) a platform-managed tunnel publishes without a Cloudflare Access application. Every other new hostname waits until an Access application covers it. Replaces the list; [] clears it."},
+        "cloudflare_tunnel": {"type": "string", "description": "The tunnel id (UUID) a platform-managed org's sync may write; a cloudflare-tunnel-token naming any other tunnel is refused. isb sets it when it creates the org's tunnel. \"\" clears it."}
     })
 }
 
@@ -465,6 +486,9 @@ mod tests {
             udp: vec![],
             cloudflare_account: None,
             cloudflare_zone: None,
+            cloudflare_manage: None,
+            cloudflare_public: vec![],
+            cloudflare_tunnel: None,
             dns_dir: None,
             instances: 0,
         }

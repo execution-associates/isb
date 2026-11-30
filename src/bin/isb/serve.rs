@@ -145,6 +145,31 @@ pub(crate) struct ServeArgs {
     /// The port each tunnel org's listener takes on its bridge address.
     #[arg(long, env = "ISB_INGRESS_TUNNEL_PORT", default_value_t = isb::ingress::DEFAULT_TUNNEL_PORT)]
     pub(crate) ingress_tunnel_port: u16,
+    /// A Cloudflare account whose tunnels isb manages for orgs set to
+    /// `cloudflare_manage` plan or sync (repeatable; comma-separated in the
+    /// variable). Its API token is the systemd credential
+    /// `cloudflare-<ACCOUNT>` ($CREDENTIALS_DIRECTORY), never a flag or a
+    /// variable, and no org can read it.
+    #[arg(
+        long,
+        env = "ISB_CLOUDFLARE_ACCOUNTS",
+        value_delimiter = ',',
+        value_name = "ACCOUNT"
+    )]
+    pub(crate) cloudflare_account: Vec<String>,
+    /// A tunnel isb never writes, whoever's token: the host's own locally
+    /// managed tunnels, and those another controller owns (repeatable).
+    #[arg(
+        long,
+        env = "ISB_CLOUDFLARE_DENY_TUNNELS",
+        value_delimiter = ',',
+        value_name = "TUNNEL"
+    )]
+    pub(crate) cloudflare_deny_tunnel: Vec<String>,
+    /// What a tunnel isb creates for a platform-managed org is called: this,
+    /// then the org's name.
+    #[arg(long, env = "ISB_CLOUDFLARE_TUNNEL_PREFIX", default_value = "isb-")]
+    pub(crate) cloudflare_tunnel_prefix: String,
     /// The port each org's instances reach isb's API and MCP on, on the
     /// org bridge's address (docs/reference/http-api.md#the-org-api-listener).
     #[arg(long, env = "ISB_ORG_API_PORT", default_value_t = isb::daemon::org_api::DEFAULT_PORT)]
@@ -299,6 +324,47 @@ pub(crate) fn serve(ctx: &Ctx, a: ServeArgs) -> Result<u8> {
         }
         _ => None,
     };
+    let mut ingress = ingress_config(
+        a.ingress_http,
+        a.ingress_https,
+        a.ingress_tunnels,
+        a.ingress_tunnel_port,
+        a.ingress_public_ip,
+        &a.acme_ca,
+        a.acme_email,
+        a.caddy_bin,
+    )?;
+    match ingress.as_mut() {
+        Some(i) => {
+            i.cloudflare_accounts = cloudflare_accounts(
+                &a.cloudflare_account,
+                std::env::var_os("CREDENTIALS_DIRECTORY")
+                    .map(PathBuf::from)
+                    .as_deref(),
+            )?;
+            // A name here would never match the id the guard compares, and
+            // the guard would be off without a word.
+            i.cloudflare_deny_tunnels = a
+                .cloudflare_deny_tunnel
+                .iter()
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| {
+                    isb::org::check_tunnel_id(t).map_err(|_| {
+                        Error::Invalid(format!(
+                            "--cloudflare-deny-tunnel {t:?}: a tunnel id (UUID), not a name"
+                        ))
+                    })
+                })
+                .collect::<Result<_>>()?;
+            i.cloudflare_tunnel_prefix = a.cloudflare_tunnel_prefix;
+        }
+        None if !a.cloudflare_account.is_empty() => {
+            return Err(Error::Invalid(
+                "--cloudflare-account needs the ingress on (--ingress-tunnels)".into(),
+            ));
+        }
+        None => {}
+    }
     let cfg = ServeConfig {
         listen: a
             .listen
@@ -352,16 +418,7 @@ pub(crate) fn serve(ctx: &Ctx, a: ServeArgs) -> Result<u8> {
         history_max_rows: a.history_max_rows,
         org_api_port: a.org_api_port,
         skills: vec![skill::skill()?],
-        ingress: ingress_config(
-            a.ingress_http,
-            a.ingress_https,
-            a.ingress_tunnels,
-            a.ingress_tunnel_port,
-            a.ingress_public_ip,
-            &a.acme_ca,
-            a.acme_email,
-            a.caddy_bin,
-        )?,
+        ingress,
         // Given but empty is refused: it would read as "superadmins on"
         // while granting nobody.
         superadmin_tailnet: a
@@ -387,6 +444,46 @@ pub(crate) fn serve(ctx: &Ctx, a: ServeArgs) -> Result<u8> {
     };
     isb::daemon::serve(ctx.client(None), cfg)?;
     Ok(0)
+}
+
+/// Each platform Cloudflare account's API token, read from the systemd
+/// credential `cloudflare-<ACCOUNT>`. A missing or empty one is refused at
+/// start, rather than surfacing later as a sync that cannot authenticate.
+pub(crate) fn cloudflare_accounts(
+    ids: &[String],
+    creds: Option<&std::path::Path>,
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut out = std::collections::BTreeMap::new();
+    for id in ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(Error::Invalid(format!(
+                "--cloudflare-account {id:?}: an account id, letters and digits only"
+            )));
+        }
+        let Some(dir) = creds else {
+            return Err(Error::Invalid(format!(
+                "--cloudflare-account {id}: no $CREDENTIALS_DIRECTORY; give the token as the systemd credential cloudflare-{id}"
+            )));
+        };
+        let path = dir.join(format!("cloudflare-{id}"));
+        let token = std::fs::read_to_string(&path)
+            .map_err(|e| {
+                Error::Invalid(format!(
+                    "--cloudflare-account {id}: {}: {e}",
+                    path.display()
+                ))
+            })?
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            return Err(Error::Invalid(format!(
+                "--cloudflare-account {id}: {} is empty",
+                path.display()
+            )));
+        }
+        out.insert(id.to_string(), token);
+    }
+    Ok(out)
 }
 
 /// The ingress settings from `isb serve`'s flags; `None` when it is off.
@@ -523,23 +620,94 @@ pub(crate) fn ingress_status(json: bool) -> Result<u8> {
             } else {
                 "not deployed"
             },
-            if t["api_managed"] == true {
-                "rules and DNS managed by isb"
-            } else {
-                "rules and DNS set in the Cloudflare dashboard"
-            },
+            tunnel_mode(t),
             t["error"]
                 .as_str()
                 .map(|e| format!(": {e}"))
                 .unwrap_or_default()
         );
+        if let Some(line) = sync_summary(&t["last_sync"]) {
+            eprintln!("  {line}");
+        }
     }
     Ok(0)
+}
+
+/// Who manages a tunnel's rules and DNS, as `isb ingress` says it.
+fn tunnel_mode(t: &serde_json::Value) -> &'static str {
+    if t["platform_managed"] == true && t["last_sync"]["planned"] == true {
+        "platform-managed, plan only: nothing written"
+    } else if t["platform_managed"] == true {
+        "rules and DNS managed by isb with the platform's credential"
+    } else if t["api_managed"] == true {
+        "rules and DNS managed by isb"
+    } else {
+        "rules and DNS set in the Cloudflare dashboard"
+    }
+}
+
+/// One line for a tunnel's last sync or plan: what its table and DNS
+/// gain and lose. `None` when it changed nothing.
+fn sync_summary(r: &serde_json::Value) -> Option<String> {
+    let list = |k: &str| -> Vec<String> {
+        r[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    let mut parts = Vec::new();
+    for (k, label) in [
+        ("table_added", "table +"),
+        ("table_removed", "table -"),
+        ("created", "DNS +"),
+        ("updated", "DNS ~"),
+        ("deleted", "DNS -"),
+        ("unprotected", "no Access: "),
+    ] {
+        let v = list(k);
+        if !v.is_empty() {
+            parts.push(format!("{label}{}", v.join(" ")));
+        }
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let verb = if r["planned"] == true {
+        "plan, nothing written"
+    } else {
+        "last sync"
+    };
+    Some(format!("{verb}: {}", parts.join("; ")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_says_it_wrote_nothing() {
+        let r = serde_json::json!({"planned": true, "table_removed": ["pm.example.com"], "created": []});
+        assert_eq!(
+            sync_summary(&r).unwrap(),
+            "plan, nothing written: table -pm.example.com"
+        );
+        assert!(sync_summary(&serde_json::json!({"planned": false})).is_none());
+    }
+
+    #[test]
+    fn cloudflare_account_tokens_come_from_credentials() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("cloudflare-acc1"), "tok-1\n").unwrap();
+        std::fs::write(d.path().join("cloudflare-acc2"), "  ").unwrap();
+        let m = cloudflare_accounts(&["acc1".into()], Some(d.path())).unwrap();
+        assert_eq!(m["acc1"], "tok-1");
+        assert!(cloudflare_accounts(&["acc2".into()], Some(d.path())).is_err());
+        assert!(cloudflare_accounts(&["acc3".into()], Some(d.path())).is_err());
+        assert!(cloudflare_accounts(&["acc1".into()], None).is_err());
+        assert!(cloudflare_accounts(&["../x".into()], Some(d.path())).is_err());
+        assert!(cloudflare_accounts(&[], None).unwrap().is_empty());
+    }
 
     #[derive(Parser)]
     struct Wrap {

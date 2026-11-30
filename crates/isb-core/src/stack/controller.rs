@@ -597,6 +597,7 @@ impl Controller {
         self.validate(def)?;
         let mut def = def.clone();
         let old = self.get_def(&def.qualified()).ok();
+        super::credential::new_literals(&def, old.as_deref())?;
         self.pin_images(&mut def, old.as_deref())?;
         diff(old.as_deref(), &def)
     }
@@ -628,6 +629,7 @@ impl Controller {
         self.validate(&def)?;
         // Before the edit lock: a registry can take its time to answer.
         let running = self.get_def(&def.qualified()).ok();
+        super::credential::new_literals(&def, running.as_deref())?;
         self.pin_images(&mut def, running.as_deref())?;
         let _g = self.inner.edit.lock().unwrap();
         let old = self

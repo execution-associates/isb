@@ -115,7 +115,7 @@ pub mod nesting;
 mod udp;
 pub use udp::{allowed_udp, check_proxies, check_udp_port};
 
-pub use ensure::ensure;
+pub use ensure::{check_tunnel_id, ensure, set_cloudflare_tunnel};
 
 /// Config keys isb keeps on the org's project.
 const KEY_ORG: &str = "user.isb.org";
@@ -125,6 +125,15 @@ const KEY_DOMAINS: &str = "user.isb.domains";
 const KEY_INGRESS: &str = "user.isb.ingress";
 const KEY_CF_ACCOUNT: &str = "user.isb.ingress.cloudflare.account";
 const KEY_CF_ZONE: &str = "user.isb.ingress.cloudflare.zone";
+/// Whether isb writes the org's tunnel table and DNS with the platform's
+/// Cloudflare credential: unset (off), `plan` or `sync`.
+const KEY_CF_MANAGE: &str = "user.isb.ingress.cloudflare.manage";
+/// Hostnames a platform-managed tunnel publishes without an Access
+/// application: space-separated, exact or `*.suffix`.
+const KEY_CF_PUBLIC: &str = "user.isb.ingress.cloudflare.public";
+/// The one tunnel a platform-managed org's sync may write: the one isb
+/// created for it, or one a platform admin recorded.
+pub(crate) const KEY_CF_TUNNEL: &str = "user.isb.ingress.cloudflare.tunnel";
 const KEY_UDP: &str = "user.isb.udp";
 
 /// How an org's domains reach it: Caddy's public listeners (default) or the
@@ -177,6 +186,15 @@ pub struct OrgOptions {
     /// Cloudflare account and zone ids for the tunnel provider's API calls (`Some("")` clears).
     pub cloudflare_account: Option<String>,
     pub cloudflare_zone: Option<String>,
+    /// `off`, `plan` or `sync`: whether isb manages the org's tunnel with
+    /// the platform's credential for its account; `None` keeps.
+    pub cloudflare_manage: Option<String>,
+    /// Hostnames (exact or `*.suffix`) a platform-managed tunnel publishes
+    /// without an Access application; `Some(empty)` clears, `None` keeps.
+    pub cloudflare_public: Option<Vec<String>>,
+    /// The tunnel id a platform-managed org's sync may write; `Some("")`
+    /// clears, `None` keeps.
+    pub cloudflare_tunnel: Option<String>,
     /// UDP ports (`IP:PORT`) the org's stacks may publish ([`allowed_udp`]);
     /// `Some(empty)` clears, `None` keeps.
     pub udp: Option<Vec<std::net::SocketAddr>>,
@@ -217,6 +235,15 @@ pub struct OrgInfo {
     pub cloudflare_account: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cloudflare_zone: Option<String>,
+    /// `plan` or `sync` when isb manages the tunnel with the platform's
+    /// credential; absent when it does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloudflare_manage: Option<String>,
+    /// Hostnames published without Access on a platform-managed tunnel.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cloudflare_public: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cloudflare_tunnel: Option<String>,
     /// The hosts directory the org's dnsmasq reads service names from, when
     /// service discovery is on.
     pub dns_dir: Option<String>,
@@ -644,6 +671,12 @@ fn info(base: &Client, org: OrgId, p: &Value) -> Result<OrgInfo> {
             .collect(),
         cloudflare_account: cfg.get(KEY_CF_ACCOUNT).filter(|s| !s.is_empty()).cloned(),
         cloudflare_zone: cfg.get(KEY_CF_ZONE).filter(|s| !s.is_empty()).cloned(),
+        cloudflare_manage: cfg.get(KEY_CF_MANAGE).filter(|s| !s.is_empty()).cloned(),
+        cloudflare_tunnel: cfg.get(KEY_CF_TUNNEL).filter(|s| !s.is_empty()).cloned(),
+        cloudflare_public: cfg
+            .get(KEY_CF_PUBLIC)
+            .map(|s| s.split_whitespace().map(String::from).collect())
+            .unwrap_or_default(),
         dns_dir,
         instances,
     })

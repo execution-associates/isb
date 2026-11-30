@@ -610,3 +610,28 @@ fn a_stack_in_an_org_scales_by_its_key() {
     let def = ctl.definition(&d.qualified()).unwrap();
     assert_eq!(def.file.services["web"].replicas(), 3);
 }
+
+#[test]
+fn only_a_new_credential_literal_is_refused() {
+    let with = |v: &str| {
+        def(&format!(
+            "services:\n  web:\n    image: docker:nginx\n    environment:\n      DATABASE_URL: \"{v}\"\n"
+        ))
+    };
+    let leaked = with("postgres://app:pw@db/app");
+    // A first deploy, or one that adds it: refused, naming the variable only.
+    let e = super::super::credential::new_literals(&leaked, None).unwrap_err();
+    assert!(e.to_string().contains("DATABASE_URL"), "{e}");
+    assert!(!e.to_string().contains("pw@"), "{e}");
+    assert!(
+        super::super::credential::new_literals(&leaked, Some(&with("postgres://app@db/app")))
+            .is_err()
+    );
+    // Already running with the same literal: the redeploy goes through.
+    assert!(super::super::credential::new_literals(&leaked, Some(&leaked)).is_ok());
+    // A changed one is new.
+    assert!(
+        super::super::credential::new_literals(&leaked, Some(&with("postgres://app:old@db/app")))
+            .is_err()
+    );
+}

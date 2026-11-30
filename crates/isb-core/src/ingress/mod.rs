@@ -54,6 +54,15 @@ pub struct IngressConfig {
     pub caddy_bin: Option<PathBuf>,
     /// The Cloudflare API (a fake one in tests).
     pub cloudflare_api: String,
+    /// The platform's Cloudflare credentials, account id to API token
+    /// (`isb serve --cloudflare-account`). Used for orgs whose
+    /// `cloudflare_manage` is `plan` or `sync`; no org ever reads one.
+    pub cloudflare_accounts: BTreeMap<String, String>,
+    /// Tunnels isb never writes, whoever's token (`--cloudflare-deny-tunnel`).
+    pub cloudflare_deny_tunnels: Vec<String>,
+    /// What a tunnel isb creates for a platform-managed org is called:
+    /// this, then the org's name (`--cloudflare-tunnel-prefix`).
+    pub cloudflare_tunnel_prefix: String,
 }
 
 impl Default for IngressConfig {
@@ -67,6 +76,9 @@ impl Default for IngressConfig {
             tunnel_port: DEFAULT_TUNNEL_PORT,
             caddy_bin: None,
             cloudflare_api: cloudflare::API_BASE.into(),
+            cloudflare_accounts: BTreeMap::new(),
+            cloudflare_deny_tunnels: Vec::new(),
+            cloudflare_tunnel_prefix: "isb-".into(),
         }
     }
 }
@@ -137,6 +149,12 @@ struct OrgIngress {
     tunnel: bool,
     account: Option<String>,
     zone: Option<String>,
+    /// Set when isb manages the tunnel with the platform's credential.
+    manage: Option<cloudflare::Mode>,
+    /// Hostnames published without Access when platform-managed.
+    public: Vec<String>,
+    /// The tunnel a platform-managed sync may write.
+    tunnel_id: Option<String>,
     /// The bridge address (`10.64.3.1/24`), for the tunnel listener.
     subnet: Option<String>,
 }
@@ -150,10 +168,20 @@ pub struct TunnelStatus {
     /// Whether the cloudflared stack is deployed.
     pub stack: bool,
     /// Whether isb manages the tunnel's ingress rules and DNS (an API token
-    /// is in the org's secrets).
+    /// is in the org's secrets, or the org is platform-managed).
     pub api_managed: bool,
+    /// Managed with the platform's credential for its account, not one the
+    /// org holds.
+    pub platform_managed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_sync: Option<cloudflare::SyncReport>,
+    /// The settings the last sync ran with; a change makes the next one due.
+    #[serde(skip)]
+    pub sync_key: String,
+    /// The last sync was refused or withheld a hostname: retry soon, since
+    /// the fix (an Access application, a setting) is made outside isb.
+    #[serde(skip)]
+    pub retry_soon: bool,
     pub last_sync_at: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -446,6 +474,13 @@ impl Manager {
             tunnel: info.ingress == crate::org::INGRESS_CLOUDFLARE_TUNNEL,
             account: info.cloudflare_account,
             zone: info.cloudflare_zone,
+            manage: match info.cloudflare_manage.as_deref() {
+                Some("plan") => Some(cloudflare::Mode::Plan),
+                Some("sync") => Some(cloudflare::Mode::Sync),
+                _ => None,
+            },
+            public: info.cloudflare_public,
+            tunnel_id: info.cloudflare_tunnel,
             subnet: info.subnet,
         };
         self.state

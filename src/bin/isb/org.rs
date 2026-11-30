@@ -94,6 +94,23 @@ pub(crate) enum OrgCmd {
         /// Replaces the list; `none` clears it.
         #[arg(long, value_name = "IP:PORT")]
         allow_udp: Vec<String>,
+        /// Whether isb writes the org's tunnel with the platform's
+        /// Cloudflare credential: `off`, `plan` (report the difference,
+        /// write nothing) or `sync`.
+        #[arg(long, value_name = "off|plan|sync")]
+        cloudflare_manage: Option<String>,
+        /// A hostname (exact, or *.suffix) a platform-managed tunnel
+        /// publishes without an Access application (repeatable). Replaces
+        /// the list; `none` clears it.
+        #[arg(long, value_name = "HOST")]
+        cloudflare_public: Vec<String>,
+        /// The tunnel id a platform-managed sync may write (`""` clears);
+        /// isb records it itself when it creates the tunnel.
+        #[arg(long, value_name = "ID")]
+        cloudflare_tunnel: Option<String>,
+        /// The Cloudflare account its tunnel is in (`""` clears).
+        #[arg(long, value_name = "ID")]
+        cloudflare_account: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -201,6 +218,7 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
                     cloudflare_account,
                     cloudflare_zone,
                     udp,
+                    ..Default::default()
                 },
                 &mut rep,
             )?;
@@ -229,9 +247,22 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
             default_memory,
             allow_egress,
             allow_udp,
+            cloudflare_manage,
+            cloudflare_public,
+            cloudflare_tunnel,
+            cloudflare_account,
             json,
         } => {
             let mut a = serde_json::json!({"org": OrgId::new(name)?});
+            for (k, v) in [
+                ("cloudflare_manage", cloudflare_manage),
+                ("cloudflare_tunnel", cloudflare_tunnel),
+                ("cloudflare_account", cloudflare_account),
+            ] {
+                if let Some(v) = v {
+                    a[k] = serde_json::json!(v);
+                }
+            }
             for (k, v) in [("cpus", cpus), ("instances", instances)] {
                 if let Some(v) = v {
                     // A count goes as a number; `none` (or anything else, for
@@ -254,7 +285,11 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
             if let Some(n) = default_cpus {
                 a["default_cpus"] = serde_json::json!(n);
             }
-            for (k, list) in [("egress", allow_egress), ("udp", allow_udp)] {
+            for (k, list) in [
+                ("egress", allow_egress),
+                ("udp", allow_udp),
+                ("cloudflare_public", cloudflare_public),
+            ] {
                 if !list.is_empty() {
                     let e: Vec<String> = if list == ["none"] { vec![] } else { list };
                     a[k] = serde_json::json!(e);
@@ -356,6 +391,7 @@ pub(crate) fn org(ctx: &Ctx, cmd: OrgCmd) -> Result<u8> {
                 for (k, v) in [
                     ("account", &o.cloudflare_account),
                     ("zone", &o.cloudflare_zone),
+                    ("managed by isb", &o.cloudflare_manage),
                 ] {
                     if let Some(v) = v {
                         ing.push_str(&format!(" ({k} {v})"));

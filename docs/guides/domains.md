@@ -222,6 +222,46 @@ isb serve --ingress-tunnels ...                                    # or with pub
   reported, not touched. The account comes from the tunnel token (or
   `--cloudflare-account`); the zone is `--cloudflare-zone`, or looked up per
   hostname. It syncs when the org's hostnames change and every 10 minutes.
+- **Before any write it reads the tunnel and refuses** one on
+  `--cloudflare-deny-tunnel`, and one whose `config_src` is not
+  `cloudflare`: writing a locally managed tunnel's configuration converts it
+  to remotely managed with no way back. An unchanged table is not rewritten.
+  A refusal writes nothing and shows as the tunnel's error in `isb ingress`.
+- **Platform-managed orgs.** On a server that runs many orgs in one
+  Cloudflare account, no org should hold a token for it: a token there
+  reaches every other org's tunnels and DNS. Instead `isb serve
+  --cloudflare-account ACCOUNT` holds one, read from the systemd credential
+  `cloudflare-ACCOUNT` (never a flag or a variable), and a platform admin
+  turns it on per org with `isb org update acme --cloudflare-manage plan`
+  or `sync`. `plan` reads the live table and records and reports what a
+  sync would change, writing nothing; `sync` writes. A platform-managed
+  sync needs the org's `--cloudflare-account` and `--cloudflare-tunnel` (the
+  tunnel id, set by a platform admin, or by isb when it creates the tunnel),
+  and refuses a tunnel token naming any other tunnel, since the token is the
+  org's own secret. It also refuses when the live table routes a hostname
+  the org does not serve and isb did not publish (its CNAME does not carry
+  isb's comment), since replacing the table would delete a row someone else
+  wrote. A setting change syncs at once; a refused or withheld sync retries
+  every minute.
+  An org's own `cloudflare-api-token` for an account the server manages is
+  refused.
+- **A platform-managed org needs no tunnel of its own to start.** In
+  `sync`, an org with a `cloudflare_account` and no
+  `cloudflare-tunnel-token` gets a new remotely managed tunnel,
+  `isb-<org>` (`--cloudflare-tunnel-prefix`); its id is recorded as the
+  org's `cloudflare_tunnel` and its token stored as that secret, and `plan`
+  reports it. A tunnel by that name that is not the org's recorded one is
+  refused, not adopted, and isb never deletes a tunnel.
+- **Access before a hostname is published.** A platform-managed sync adds
+  a new hostname to the tunnel, and its CNAME, only once a self-hosted
+  Cloudflare Access application covers it whole (a wildcard covers one
+  label; an application on one path, or with a Bypass policy, does not
+  count), unless a platform
+  admin declared it public: `isb org update acme --cloudflare-public
+  status.acme.com`. Until then it is listed as not published. isb reads
+  Access and never writes it; the applications are the org's to manage. A
+  hostname already live without one is kept and shown as `no Access` in
+  `isb ingress`, since withdrawing it would take it down.
 - Wildcards work here (Cloudflare holds the certificate), subject to the
   org's allowlist.
 
@@ -241,7 +281,10 @@ Flags of `isb serve` (environment in brackets): `--ingress-http ADDR`
 `--ingress-tunnels` (`ISB_INGRESS_TUNNELS`), `--ingress-tunnel-port`
 (`ISB_INGRESS_TUNNEL_PORT`, 8480), `--ingress-public-ip`
 (`ISB_INGRESS_PUBLIC_IP`), `--acme-ca` (`ISB_ACME_CA`), `--acme-email`
-(`ISB_ACME_EMAIL`), `--caddy-bin` (`ISB_CADDY_BIN`). The ingress is on when
+(`ISB_ACME_EMAIL`), `--caddy-bin` (`ISB_CADDY_BIN`), `--cloudflare-account`
+(`ISB_CLOUDFLARE_ACCOUNTS`, comma-separated), `--cloudflare-deny-tunnel`
+(`ISB_CLOUDFLARE_DENY_TUNNELS`, comma-separated), `--cloudflare-tunnel-prefix`
+(`ISB_CLOUDFLARE_TUNNEL_PREFIX`, `isb-`). The ingress is on when
 any of the first three is given; `ADDR` is `IP:PORT`, and `:443` means every
 address. All flags: [Configuration](../reference/configuration.md#daemon-flags).
 
