@@ -255,6 +255,36 @@ fn create_ready_and_noop_ensure_keeps_watches() {
 }
 
 /// Streaming, exit codes, argv fidelity, users, tty and stdin handling.
+/// The default readiness covers the network: a command run the moment create
+/// returns finds an address and a resolver with a nameserver (Running alone
+/// came about a second before DHCP did, and `bun install` failed on DNS).
+#[test]
+fn default_ready_waits_for_the_network() {
+    if !enabled() {
+        return;
+    }
+    let client = Client::new();
+    let mut cleanup = Cleanup::new(&client);
+    for i in 0..3 {
+        let name = test_name(&format!("net{i}"));
+        cleanup.instance(&name);
+        let sb = Sandbox::create(&client, &base_spec(&name)).expect("create");
+        let out = sb
+            .exec([
+                "sh",
+                "-c",
+                "ip -o addr show scope global | grep -q . \
+                 && grep -q '^nameserver' /etc/resolv.conf \
+                 && { ! grep -q '^nameserver 127.0.0.5[34]' /etc/resolv.conf \
+                      || resolvectl dns | grep -q ': .'; }",
+            ])
+            .unwrap();
+        assert_eq!(out.exit_code, 0, "{name}: no address or resolver yet");
+        drop(sb);
+        Sandbox::remove(&client, &name, true).unwrap();
+    }
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,

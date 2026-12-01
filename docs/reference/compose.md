@@ -770,8 +770,9 @@ ports:
 
 ### `ready`
 
-List of readiness checks, default `[running]` for a container and
-`[running, agent]` for a VM. Run in order after `isb up` and `isb create` (skip
+List of readiness checks, default `[running, network]` for a container and
+`[running, agent, network]` for a VM, so a command run as soon as `isb up -d`
+returns finds an address and a working resolver. Run in order after `isb up` and `isb create` (skip
 them with `--no-ready`); each check is retried every 250 ms until it passes or
 the shared deadline (`ready_timeout`) runs out, and always gets at least one try.
 Each probe command is capped at 20 s.
@@ -788,6 +789,7 @@ happens at most once per readiness wait.
 |---|---|
 | `running` | incus reports the instance Running. |
 | `agent` | `true` runs in the guest through the incus agent (a VM's agent answers exec). Passes as soon as a container is running. |
+| `network` | Passes at once for an instance with no NIC (its own or a profile's). Otherwise incus reports a global-scope address on an interface other than `lo` (a VM's addresses come from its agent), and, except in an OCI container, the guest's resolver has a nameserver to ask: `/etc/resolv.conf` lists one, and when the only ones are systemd-resolved's stub (`127.0.0.53`, `127.0.0.54`), `resolvectl dns` names an upstream server. Read as root. On a bridge that hands out no address or DNS server, set `ready` without it. |
 | `default_route` | The guest has a default route: a line in `/proc/net/route` with destination `00000000` and the up flag, or a line in `/proc/net/ipv6_route` with an all-zero destination, prefix length `00`, on a device other than `lo`. Read as root. |
 | `{user_exists: USER}` | `getent passwd USER` exits 0 (run as root). |
 | `{path_writable: PATH}` | `test -w PATH` exits 0, run as `user` (else root), from that user's home. |
@@ -1286,7 +1288,7 @@ For a VM:
 - Host bind mounts are shared over virtiofs, where inotify events for host-side
   edits are not delivered. File watchers inside the VM (dev servers, test
   watchers) need polling.
-- The default `ready` is `[running, agent]`: exec goes through the incus agent,
+- The default `ready` is `[running, agent, network]`: exec goes through the incus agent,
   which starts some time after the VM does. `owner` and `mode` fixups wait for the agent.
 - A guest-initiated reboot during first boot is handled as described under
   `ready`.
@@ -1316,7 +1318,7 @@ cannot contain commas.
 
 **`--expires DURATION|never`** The sandbox's [`expires`](#expires).
 
-**`--ready CHECK`** (repeatable) `running`, `agent`, `default_route`,
+**`--ready CHECK`** (repeatable) `running`, `agent`, `network`, `default_route`,
 `user_exists=USER`, `path_writable=PATH`, `command=ARG[,ARG...]`.
 
 ## CLI verbs

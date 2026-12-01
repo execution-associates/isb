@@ -124,7 +124,7 @@ Every method accepts an optional `project` (incus project) param.
 | `sandbox.start` | `name` | null, once running |
 | `sandbox.stop` | `name`, `force?`, `timeout?` (`"30s"`) | null |
 | `sandbox.restart` | `name` | null |
-| `sandbox.wait_ready` | `name`, `ready?` (checks, default `["running"]`), `ready_timeout?` (`"60s"`), `exec?` (exec defaults `{user, cwd, env, login}`, for `path_writable`) | null |
+| `sandbox.wait_ready` | `name`, `ready?` (checks, default `["running", "network"]`), `ready_timeout?` (`"60s"`), `exec?` (exec defaults `{user, cwd, env, login}`, for `path_writable`) | null |
 | `sandbox.add_port` | `name`, `port` (a `ports` entry) | `{listen}`: the address in use |
 | `sandbox.remove_device` | `name`, `device` | `{removed}` |
 

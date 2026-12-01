@@ -16,6 +16,9 @@ pub enum ReadyCheck {
     Agent,
     /// The guest has a default route (IPv4 or IPv6).
     DefaultRoute,
+    /// An instance with a NIC has a global address and, unless it is an OCI
+    /// container, a resolver with a nameserver to ask. Part of the default.
+    Network,
     /// `getent passwd <user>` succeeds in the guest.
     UserExists(String),
     /// The path is writable by the service's `user` (else root).
@@ -40,6 +43,7 @@ impl Serialize for ReadyCheck {
         match self {
             ReadyCheck::Running => ReadyRepr::Name("running".into()),
             ReadyCheck::DefaultRoute => ReadyRepr::Name("default_route".into()),
+            ReadyCheck::Network => ReadyRepr::Name("network".into()),
             ReadyCheck::Agent => ReadyRepr::Name("agent".into()),
             ReadyCheck::UserExists(u) => ReadyRepr::UserExists {
                 user_exists: u.clone(),
@@ -60,17 +64,18 @@ impl<'de> Deserialize<'de> for ReadyCheck {
         use serde::de::Error as _;
         let r = ReadyRepr::deserialize(d).map_err(|_| {
             D::Error::custom(
-                "expected running, agent, default_route, {user_exists: USER}, {path_writable: PATH} or {command: [ARGV...]}",
+                "expected running, agent, network, default_route, {user_exists: USER}, {path_writable: PATH} or {command: [ARGV...]}",
             )
         })?;
         Ok(match r {
             ReadyRepr::Name(n) => match n.as_str() {
                 "running" => ReadyCheck::Running,
                 "default_route" => ReadyCheck::DefaultRoute,
+                "network" => ReadyCheck::Network,
                 "agent" => ReadyCheck::Agent,
                 other => {
                     return Err(D::Error::custom(format!(
-                        "unknown readiness check {other:?} (running, agent, default_route, user_exists, path_writable, command)"
+                        "unknown readiness check {other:?} (running, agent, network, default_route, user_exists, path_writable, command)"
                     )));
                 }
             },
@@ -88,6 +93,7 @@ impl std::fmt::Display for ReadyCheck {
         match self {
             ReadyCheck::Running => write!(f, "running"),
             ReadyCheck::DefaultRoute => write!(f, "default_route"),
+            ReadyCheck::Network => write!(f, "network"),
             ReadyCheck::Agent => write!(f, "agent"),
             ReadyCheck::UserExists(u) => write!(f, "user_exists({u})"),
             ReadyCheck::PathWritable(p) => write!(f, "path_writable({p})"),

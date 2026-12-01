@@ -9,7 +9,7 @@
 //! - Port (host listens): `[IP:]PUBLISHED:TARGET[/udp]`, as docker writes it
 //!   but with IP defaulting to 127.0.0.1. `PUBLISHED` may be a range. Or the
 //!   full form `listen=tcp:..,connect=tcp:..[,bind=guest][,name=N][,search=N]`.
-//! - Ready: `running`, `default_route`, `user_exists=USER`, `path_writable=PATH`,
+//! - Ready: `running`, `agent`, `network`, `default_route`, `user_exists=USER`, `path_writable=PATH`,
 //!   `command=ARG[,ARG...]`.
 
 use crate::error::{Error, Result};
@@ -246,13 +246,14 @@ pub fn ready(s: &str) -> Result<ReadyCheck> {
     Ok(match s.split_once('=') {
         None if s == "running" => ReadyCheck::Running,
         None if s == "default_route" => ReadyCheck::DefaultRoute,
+        None if s == "network" => ReadyCheck::Network,
         None if s == "agent" => ReadyCheck::Agent,
         Some(("user_exists", u)) => ReadyCheck::UserExists(u.into()),
         Some(("path_writable", p)) => ReadyCheck::PathWritable(p.into()),
         Some(("command", c)) => ReadyCheck::Command(c.split(',').map(String::from).collect()),
         _ => {
             return Err(Error::invalid(format!(
-                "ready {s:?}: running, agent, default_route, user_exists=USER, path_writable=PATH or command=ARG,ARG"
+                "ready {s:?}: running, agent, network, default_route, user_exists=USER, path_writable=PATH or command=ARG,ARG"
             )));
         }
     })

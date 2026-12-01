@@ -22,6 +22,7 @@ say what happened.
 | Exit **141** from `isb up` | The reader of its stdout went away (a closed pipe). | Keep the pipe's reader alive, or use `-d`. |
 | `... (it stopped while getting ready; see incus info --show-log NAME)` | The instance stopped during the readiness checks. isb starts a stopped instance once more after 30 s (a guest-initiated reboot, common on a VM's first boot with cloud-init, sometimes does not complete); if it stops again, or the start fails, readiness fails at once. | `incus info --show-log NAME` shows why the guest stopped. Fix the image or `raw_config`, then `isb up` again. |
 | `not_ready`: a readiness check did not pass in time | The shared deadline ran out: `ready_timeout`, default 60 s for a container, 300 s for a VM. | Check the named check by hand (`isb exec NAME -- ...`); raise `ready_timeout`, or fix the check. |
+| `not_ready` naming `network` | The instance has a NIC but got no global address, or its resolver has no nameserver: DHCP never answered, or the network hands out no address or DNS server by design. | `isb exec NAME -- ip addr` and `resolvectl dns` show which. For a network meant to have neither, set `ready` without `network` (for example `[running]`). |
 | `plan` shows a `note:` about the image, storage, profiles or type | These are fixed at creation and never changed on an existing instance. | Recreate: `isb down` then `isb up`. |
 | A removed field, label or variable is still on the instance | isb never unsets config keys; removing a field leaves the old key. | Unset it by hand (`incus config unset`), or recreate. |
 | A dev server's file watching stops after `isb up` | A disk device was replaced (a remount kills inotify watches). A correct mount is never touched, so this happens only when the mount changed. | Check `isb plan` before `isb up` on a sandbox someone is using. |
@@ -37,7 +38,7 @@ say what happened.
 | A VM port answers from the internet despite ufw | NAT forwarding is DNAT and does not pass through a host firewall such as ufw. | Never listen on `0.0.0.0` on a host with a public interface; name the address. |
 | A VM proxy needs a static IP | incus older than 7.0.1 cannot find the VM's address by itself. | Upgrade incus, or set `ipv4.address` on the VM's NIC (`raw_devices`) and use it in `connect`. |
 | File watchers in a VM miss host edits | Host bind mounts are shared over virtiofs, which does not deliver inotify events for host-side edits. | Use polling in the dev server or test watcher. |
-| `exec` hangs at first on a VM | It goes through the incus agent, which starts some time after the VM. | Keep the default `ready` (`[running, agent]`). |
+| `exec` hangs at first on a VM | It goes through the incus agent, which starts some time after the VM. | Keep the default `ready` (`[running, agent, network]`). |
 
 ## macOS
 
