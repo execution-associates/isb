@@ -24,6 +24,7 @@ pub(super) fn ensure(client: &Client, store: &Store) {
         Ok(false) => {}
         Err(e) => eprintln!("isb serve: WARNING: the default org: {e}"),
     }
+    strip_boot_delay(client);
     watch_service_names(client);
     let stacks: Vec<String> = store
         .load_all()
@@ -39,6 +40,29 @@ pub(super) fn ensure(client: &Client, store: &Store) {
             stray.join(", "),
             crate::org::DEFAULT_ORG_PROJECT
         );
+    }
+}
+
+/// Take `boot.autostart.delay` off org instances whose project refuses it
+/// (incus 7.7 and later): one left on fails every change in its org.
+fn strip_boot_delay(client: &Client) {
+    match crate::org::boot_delay::strip_all(client) {
+        Ok(list) => {
+            for c in list {
+                let key = crate::plan::KEY_DELAY;
+                match c.error {
+                    None => eprintln!("isb serve: {}: took {key} off {}", c.org, c.name),
+                    Some(e) => eprintln!(
+                        "isb serve: WARNING: {}: cannot take {key} off {}: {e}",
+                        c.org, c.name
+                    ),
+                }
+            }
+        }
+        Err(e) => eprintln!(
+            "isb serve: WARNING: cannot check instances for {}: {e}",
+            crate::plan::KEY_DELAY
+        ),
     }
 }
 

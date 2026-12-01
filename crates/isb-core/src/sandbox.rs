@@ -161,22 +161,13 @@ pub fn host_facts(client: &Client) -> Result<HostFacts> {
         initial_owner: ext("storage_initial_owner"),
         incus_version: client.server_version()?,
         invoking_ids: crate::idmap::invoking_ids(),
-        shared_root: shared_root(),
+        shared_root: HostFacts::detect_shared_root(),
         org: crate::org::OrgId::from_incus_project(client.project_name()),
         registry: crate::registry::info(client)?.map(|i| i.addr),
         project: client.project_name().to_string(),
         oci_dns: plan::dns::OciDns::detect(client, ext("oci_network_config")),
+        no_delay: plan::NoDelay::of_client(client),
     })
-}
-
-/// On macOS incusd runs in the `isb machine` VM, which sees only `$HOME`.
-fn shared_root() -> Option<String> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    let p = std::path::PathBuf::from(home);
-    Some(p.canonicalize().unwrap_or(p).to_string_lossy().into_owned())
 }
 
 /// Resolve a spec against this host. Relative bind paths anchor at `base`.

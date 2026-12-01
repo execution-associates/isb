@@ -610,19 +610,6 @@ fn validation_errors() {
 }
 
 #[test]
-fn docker_memory_units() {
-    assert_eq!(memory_limit("512m").unwrap(), "512MiB");
-    assert_eq!(memory_limit("8g").unwrap(), "8GiB");
-    // Docker reads GB as GiB too.
-    assert_eq!(memory_limit("8GB").unwrap(), "8GiB");
-    assert_eq!(memory_limit("8GiB").unwrap(), "8GiB");
-    assert_eq!(memory_limit("50%").unwrap(), "50%");
-    assert_eq!(memory_limit("1073741824").unwrap(), "1073741824");
-    assert!(memory_limit("1.5g").is_err());
-    assert!(memory_limit("8 parsecs").is_err());
-}
-
-#[test]
 fn cpus_and_cpuset() {
     let t = tmp();
     let r = |s: &SandboxSpec| resolve(s, &VolumeDefs::new(), &host(), Path::new("/"));
@@ -944,7 +931,7 @@ fn a_long_running_sandbox_autostarts_spaced() {
         ])
     );
     s.instance_type = InstanceType::VirtualMachine;
-    assert_eq!(boot_config(&s, true).unwrap()["boot.autostart.delay"], "10");
+    assert_eq!(boot_config(&s, true, true).unwrap()[KEY_DELAY], "10");
     // unless-stopped is incus' restore-the-last-state.
     s.restart = Some(RestartMode::UnlessStopped);
     assert_eq!(

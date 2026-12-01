@@ -242,7 +242,7 @@ fn first_slots_start_with_the_host_before_the_rest() {
     let web = d.service("web").unwrap();
     let boot = |slot| {
         let s = instance_spec(&d, "web", web, slot, "abcd").unwrap();
-        crate::plan::boot_config(&s, false).unwrap()
+        crate::plan::boot_config(&s, false, true).unwrap()
     };
     assert_eq!(boot(1)["boot.autostart"], "true");
     assert_eq!(boot(1)["boot.autostart.priority"], "2");
@@ -254,7 +254,7 @@ fn first_slots_start_with_the_host_before_the_rest() {
     // The spec's own order wins.
     let d = def("services:\n  web: {image: x, boot: {priority: 9, delay: 5s}}\n");
     let s = instance_spec(&d, "web", d.service("web").unwrap(), 2, "abcd").unwrap();
-    let b = crate::plan::boot_config(&s, false).unwrap();
+    let b = crate::plan::boot_config(&s, false, true).unwrap();
     assert_eq!(b["boot.autostart.priority"], "9");
     assert_eq!(b["boot.autostart.delay"], "5");
 }

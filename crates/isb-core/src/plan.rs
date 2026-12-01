@@ -26,13 +26,18 @@ use crate::spec::{ExecDefaults, InstanceType, MountType, PortBind, ReadyCheck, S
 
 mod boot;
 pub mod dns;
+mod memory;
 mod names;
 mod owner;
 mod pool;
+pub use memory::memory_limit;
 pub use names::{device_name_for_path, validate_instance_name};
 pub use pool::SANDBOX_POOL;
 
-pub use boot::{BOOT_DELAY_CONTAINER, BOOT_DELAY_VM, boot_config, dev_disk_limits};
+pub use boot::{
+    BOOT_DELAY_CONTAINER, BOOT_DELAY_VM, KEY_DELAY, NoDelay, boot_config, delay_allowed,
+    dev_disk_limits,
+};
 
 pub type Props = BTreeMap<String, String>;
 
@@ -68,6 +73,8 @@ pub struct HostFacts {
     pub project: String,
     /// The resolver an OCI instance's DNS is pinned to ([`dns`]), when incus can.
     pub oci_dns: Option<dns::OciDns>,
+    /// Where the project refuses `boot.autostart.delay` ([`delay_allowed`]).
+    pub no_delay: NoDelay,
 }
 
 impl HostFacts {
@@ -99,6 +106,16 @@ impl HostFacts {
             return None;
         }
         Some((home.to_string(), gh.to_string()))
+    }
+
+    /// On macOS incusd runs in the `isb machine` VM, which sees only `$HOME`.
+    pub fn detect_shared_root() -> Option<String> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+        let p = std::path::PathBuf::from(home);
+        Some(p.canonicalize().unwrap_or(p).to_string_lossy().into_owned())
     }
 
     pub fn translate(&self, path: &str) -> String {
@@ -362,6 +379,9 @@ pub struct Desired {
     /// can be written while it is stopped.
     #[serde(skip)]
     pub before_start: Option<BeforeStart>,
+    /// The project allows `boot.autostart.delay` ([`delay_allowed`]).
+    #[serde(skip)]
+    pub delay_ok: bool,
     /// The spec's `expires` (crate::sandbox::expiry).
     #[serde(skip)]
     pub expires: Option<crate::sandbox::expiry::Expires>,
@@ -477,36 +497,6 @@ pub fn resolve_host_path(p: &str, base: &Path) -> Result<String> {
     Ok(canon.to_string_lossy().into_owned())
 }
 
-/// Translate a docker memory size (`512m`, `8g`, `1073741824`) to
-/// incus' units (`512MiB`, `8GiB`, bytes). Docker's units are binary, so `g`
-/// and `GB` are GiB. incus' binary units (`8GiB`) and `50%` pass through.
-pub fn memory_limit(m: &str) -> std::result::Result<String, String> {
-    let t = m.trim();
-    let split = t
-        .find(|c: char| !c.is_ascii_digit() && c != '.')
-        .unwrap_or(t.len());
-    let (num, unit) = (&t[..split], t[split..].trim());
-    if num.is_empty() || num.parse::<u64>().is_err() {
-        // incus parses sizes as integers, so 1.5g has to be written 1536m.
-        return Err(format!("{m:?} is not a whole size (e.g. 512m, 8g, 8GiB)"));
-    }
-    let suffix = match unit.to_ascii_lowercase().as_str() {
-        "" | "b" => "",
-        "k" | "kb" => "KiB",
-        "m" | "mb" => "MiB",
-        "g" | "gb" => "GiB",
-        "t" | "tb" => "TiB",
-        // incus' own binary spellings, and percentages.
-        "%" | "kib" | "mib" | "gib" | "tib" => return Ok(t.to_string()),
-        _ => {
-            return Err(format!(
-                "{m:?}: unknown unit {unit:?} (b, k, m, g, t, KiB, MiB, GiB, TiB or %)"
-            ));
-        }
-    };
-    Ok(format!("{num}{suffix}"))
-}
-
 /// Resolve a spec. `base` anchors relative bind paths.
 #[expect(
     clippy::too_many_lines,
@@ -608,7 +598,10 @@ pub fn resolve(
     for (k, v) in spec.env.file_vars() {
         config.insert(format!("environment.{k}"), v);
     }
-    config.extend(boot_config(spec, vm).map_err(|e| Error::invalid(format!("{name}: {e}")))?);
+    let delay_ok = !host.no_delay.refuses(vm);
+    let boot =
+        boot_config(spec, vm, delay_ok).map_err(|e| Error::invalid(format!("{name}: {e}")))?;
+    config.extend(boot);
     if oci {
         let mut line: Vec<String> = spec.entrypoint.clone().unwrap_or_default();
         line.extend(spec.command.clone().unwrap_or_default());
@@ -902,6 +895,7 @@ pub fn resolve(
             .collect(),
         egress,
         before_start: None,
+        delay_ok,
         expires: spec.expires.as_deref().map(Expires::parse).transpose()?,
     })
 }

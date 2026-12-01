@@ -104,6 +104,7 @@ use crate::client::{Client, encode_segment};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub mod boot_delay;
 pub mod disk;
 mod ensure;
 mod names;

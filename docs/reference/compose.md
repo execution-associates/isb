@@ -959,7 +959,21 @@ at once. The defaults space them:
 | a stack replica | `true` | `2` in slot 1, `1` in the others | `2s`, a VM `10s` |
 
 So after a reboot every service's first replica comes back before any extra
-one. A stack's `boot` is set on its running replicas in place, never by
+one.
+
+The delay, the spec's included, is left off in an incus project that refuses
+low-level keys: one that is `restricted` without
+`restricted.containers.lowlevel=allow` (`restricted.virtual-machines.lowlevel`
+for a VM), which is every isb org's. Incus 7.7 made `boot.autostart.delay`
+low-level, and its check covers every instance in the project, so one instance
+carrying it fails every create and update in the org. There incus paces the
+starts itself: at most a quarter of the host's CPUs at once, taking turns
+between projects, and one at a time within a project for instances with a
+priority. `isb serve` takes the key off org instances that still carry it when
+it starts, and the daemon off a stack's replicas in place. On incus 7.7, where
+two instances carrying it refuse each other's update, `isb serve` deletes that
+key in that project through incus' admin SQL (`incus admin sql`), without
+opening the restriction. A stack's `boot` is set on its running replicas in place, never by
 replacing them: it is not part of the service's revision.
 
 ```yaml
