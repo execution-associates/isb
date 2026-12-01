@@ -629,6 +629,9 @@ pub(crate) fn ingress_status(json: bool) -> Result<u8> {
         if let Some(line) = sync_summary(&t["last_sync"]) {
             eprintln!("  {line}");
         }
+        for line in sync_details(&t["last_sync"]) {
+            eprintln!("  {line}");
+        }
     }
     Ok(0)
 }
@@ -681,9 +684,40 @@ fn sync_summary(r: &serde_json::Value) -> Option<String> {
     Some(format!("{verb}: {}", parts.join("; ")))
 }
 
+/// One line per hostname a tunnel's last sync withheld, and per rule it kept
+/// for someone else.
+fn sync_details(r: &serde_json::Value) -> Vec<String> {
+    let lines = |k: &str, label: &str| -> Vec<String> {
+        r[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(|s| format!("{label}{s}")))
+            .collect()
+    };
+    let mut out = lines("skipped", "skipped: ");
+    out.extend(lines("kept", "kept, not isb's: "));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn withheld_hostnames_and_kept_rules_are_listed() {
+        let r = serde_json::json!({
+            "skipped": ["a.example.com: not published: no Access application covers it"],
+            "kept": ["b.example.com -> http://10.0.0.9:80"],
+        });
+        assert_eq!(
+            sync_details(&r),
+            vec![
+                "skipped: a.example.com: not published: no Access application covers it",
+                "kept, not isb's: b.example.com -> http://10.0.0.9:80",
+            ]
+        );
+        assert!(sync_details(&serde_json::json!({})).is_empty());
+    }
 
     #[test]
     fn a_plan_says_it_wrote_nothing() {
