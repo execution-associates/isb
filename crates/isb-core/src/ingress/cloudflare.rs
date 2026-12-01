@@ -15,6 +15,8 @@
 //!   ([`sync`]); without it, the org points the hostnames at the origin URL
 //!   in the dashboard itself.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::Engine;
@@ -81,11 +83,39 @@ services:
     serde_yaml_ng::from_str(&y).expect("the tunnel stack parses")
 }
 
-/// A Cloudflare API client.
+/// A Cloudflare API client. Make one per sync pass: it remembers the zones
+/// it has looked up for as long as it lives.
 pub struct Api {
     base: String,
     token: String,
     agent: ureq::Agent,
+    /// `GET /zones?name=` answers by name: a zone id, or `None` when
+    /// Cloudflare has no zone by that name. A pass asks for the same few
+    /// zones once per hostname otherwise.
+    zones: Mutex<HashMap<String, Option<String>>>,
+}
+
+/// How long one Cloudflare call may take, end to end.
+const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How one HTTP exchange failed: before a response, or while reading the
+/// body of one with this status.
+enum Transport {
+    Call(ureq::Error),
+    Body(u16, ureq::Error),
+}
+
+impl Transport {
+    fn timed_out(&self) -> bool {
+        matches!(self, Transport::Call(e) | Transport::Body(_, e) if matches!(e, ureq::Error::Timeout(_)))
+    }
+
+    fn message(&self) -> String {
+        match self {
+            Transport::Call(e) => e.to_string(),
+            Transport::Body(status, e) => format!("HTTP {status}: {e}"),
+        }
+    }
 }
 
 /// What [`sync`] changed.
@@ -198,8 +228,12 @@ fn covered_hosts(app: &Value) -> Vec<String> {
 
 impl Api {
     pub fn new(base: &str, token: &str) -> Api {
+        Api::with_timeout(base, token, CALL_TIMEOUT)
+    }
+
+    fn with_timeout(base: &str, token: &str, timeout: Duration) -> Api {
         let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(20)))
+            .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .user_agent(concat!("isb/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -208,6 +242,7 @@ impl Api {
             base: base.trim_end_matches('/').to_string(),
             token: token.trim().to_string(),
             agent,
+            zones: Mutex::default(),
         }
     }
 
@@ -229,35 +264,24 @@ impl Api {
             Some(b) => serde_json::to_vec(b)?,
             None => Vec::new(),
         };
-        let resp = match method {
-            "GET" => self.agent.get(&url).header("Authorization", &auth).call(),
-            "DELETE" => self
-                .agent
-                .delete(&url)
-                .header("Authorization", &auth)
-                .call(),
-            "PUT" => self
-                .agent
-                .put(&url)
-                .header("Authorization", &auth)
-                .header("Content-Type", "application/json")
-                .send(&payload[..]),
-            "POST" => self
-                .agent
-                .post(&url)
-                .header("Authorization", &auth)
-                .header("Content-Type", "application/json")
-                .send(&payload[..]),
-            _ => return Err(fail("bad request".into())),
+        if !matches!(method, "GET" | "DELETE" | "PUT" | "POST") {
+            return Err(fail("bad request".into()));
+        }
+        // A GET that times out is asked once more: Cloudflare's API now and
+        // then stalls a call past the timeout (seen as `timeout: global`,
+        // sometimes after a 200's headers), and a sync pass that fails on
+        // one stalled read fails the whole org. Writes are not repeated: a
+        // POST that timed out may have landed.
+        let attempts = if method == "GET" { 2 } else { 1 };
+        let mut tries = 0;
+        let (status, text) = loop {
+            tries += 1;
+            match self.send(method, &url, &auth, &payload) {
+                Err(e) if tries < attempts && e.timed_out() => {}
+                Err(e) => return Err(fail(e.message())),
+                Ok(r) => break r,
+            }
         };
-        let mut resp = resp.map_err(|e| fail(e.to_string()))?;
-        let status = resp.status().as_u16();
-        let text = resp
-            .body_mut()
-            .with_config()
-            .limit(8 << 20)
-            .read_to_string()
-            .map_err(|e| fail(format!("HTTP {status}: {e}")))?;
         let v: Value = serde_json::from_str(&text)
             .map_err(|e| fail(format!("HTTP {status}: not JSON ({e})")))?;
         if v["success"].as_bool() != Some(true) {
@@ -270,6 +294,42 @@ impl Api {
             return Err(fail(format!("HTTP {status}: {}", errs.join("; "))));
         }
         Ok(v)
+    }
+
+    /// One HTTP exchange: the status and the body as text.
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        auth: &str,
+        payload: &[u8],
+    ) -> std::result::Result<(u16, String), Transport> {
+        let resp = match method {
+            "GET" => self.agent.get(url).header("Authorization", auth).call(),
+            "DELETE" => self.agent.delete(url).header("Authorization", auth).call(),
+            "PUT" => self
+                .agent
+                .put(url)
+                .header("Authorization", auth)
+                .header("Content-Type", "application/json")
+                .send(payload),
+            "POST" => self
+                .agent
+                .post(url)
+                .header("Authorization", auth)
+                .header("Content-Type", "application/json")
+                .send(payload),
+            _ => unreachable!("envelope checks the method"),
+        };
+        let mut resp = resp.map_err(Transport::Call)?;
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(8 << 20)
+            .read_to_string()
+            .map_err(|e| Transport::Body(status, e))?;
+        Ok((status, text))
     }
 
     /// The id of the account's live tunnel named `name`, if it has one.
@@ -414,16 +474,35 @@ impl Api {
         let labels: Vec<&str> = h.split('.').collect();
         for i in 0..labels.len().saturating_sub(1) {
             let name = labels[i..].join(".");
-            let r = self.call("GET", &format!("/zones?name={}", seg(&name)), None)?;
-            if let Some(id) = r
-                .as_array()
-                .and_then(|a| a.first())
-                .and_then(|z| z["id"].as_str())
-            {
-                return Ok(Some(id.to_string()));
+            if let Some(id) = self.zone_named(&name)? {
+                return Ok(Some(id));
             }
         }
         Ok(None)
+    }
+
+    /// The id of the zone called `name`, if Cloudflare has one; asked once
+    /// per [`Api`].
+    fn zone_named(&self, name: &str) -> Result<Option<String>> {
+        if let Some(z) = self
+            .zones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(name)
+        {
+            return Ok(z.clone());
+        }
+        let r = self.call("GET", &format!("/zones?name={}", seg(name)), None)?;
+        let id = r
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|z| z["id"].as_str())
+            .map(str::to_string);
+        self.zones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_string(), id.clone());
+        Ok(id)
     }
 
     fn records(&self, zone: &str, query: &str) -> Result<Vec<Value>> {
@@ -1393,5 +1472,97 @@ mod tests {
         let s = e.to_string();
         assert!(s.contains("cloudflare PUT /accounts/acc-x"), "{s}");
         assert!(s.contains("no route (7003)"), "{s}");
+    }
+
+    #[test]
+    fn zone_lookups_are_asked_once_per_api() {
+        let f = fake();
+        let api = Api::new(&f.base, "api-tok");
+        for h in [
+            "a.example.com",
+            "b.example.com",
+            "a.example.com",
+            "example.com",
+        ] {
+            assert_eq!(api.zone_for(h).unwrap().as_deref(), Some("zone-1"), "{h}");
+        }
+        let zones: Vec<String> = f
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == "GET" && p.starts_with("/zones?"))
+            .map(|(_, p, _)| p.clone())
+            .collect();
+        assert_eq!(
+            zones,
+            [
+                "/zones?name=a.example.com",
+                "/zones?name=example.com",
+                "/zones?name=b.example.com",
+            ]
+        );
+    }
+
+    /// A server whose first `stalls` connections get a request read and no
+    /// answer; later ones get `body`. Returns its base URL and a request count.
+    fn stalling(stalls: usize, body: &'static str) -> (String, Arc<Mutex<usize>>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let seen: Arc<Mutex<usize>> = Arc::default();
+        let n = seen.clone();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut chunk = [0u8; 8192];
+                let _ = s.read(&mut chunk);
+                let i = {
+                    let mut n = n.lock().unwrap();
+                    *n += 1;
+                    *n
+                };
+                if i <= stalls {
+                    held.push(s);
+                    continue;
+                }
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (base, seen)
+    }
+
+    #[test]
+    fn a_get_that_times_out_is_asked_once_more() {
+        let (base, seen) = stalling(1, r#"{"success":true,"result":[{"id":"zone-1"}]}"#);
+        let api = Api::with_timeout(&base, "t", Duration::from_millis(300));
+        assert_eq!(
+            api.zone_for("example.com").unwrap().as_deref(),
+            Some("zone-1")
+        );
+        assert_eq!(*seen.lock().unwrap(), 2);
+
+        // Twice in a row is still a failure, after exactly two tries.
+        let (base, seen) = stalling(2, r#"{"success":true,"result":[]}"#);
+        let api = Api::with_timeout(&base, "t", Duration::from_millis(300));
+        let e = api.zone_for("example.com").unwrap_err().to_string();
+        assert!(e.contains("timeout"), "{e}");
+        assert_eq!(*seen.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_write_that_times_out_is_not_repeated() {
+        let (base, seen) = stalling(1, r#"{"success":true,"result":{}}"#);
+        let api = Api::with_timeout(&base, "t", Duration::from_millis(300));
+        let e = api
+            .call("POST", "/zones/z/dns_records", Some(&json!({})))
+            .unwrap_err();
+        assert!(e.to_string().contains("timeout"), "{e}");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*seen.lock().unwrap(), 1);
     }
 }
