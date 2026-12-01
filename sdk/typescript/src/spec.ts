@@ -217,6 +217,7 @@ export type ReadyCheck =
   | "running"
   | "agent"
   | "default_route"
+  | "network"
   | {
       user_exists: string;
     }

@@ -38,8 +38,8 @@ pub(crate) struct CreateArgs {
     /// `listen=..,connect=..[,bind=guest][,name=][,search=]`.
     #[arg(short, long = "port")]
     pub(crate) ports: Vec<String>,
-    /// Readiness check (repeatable): running, default_route, user_exists=U,
-    /// path_writable=P, command=ARG,ARG.
+    /// Readiness check (repeatable): running, agent, network, default_route,
+    /// user_exists=U, path_writable=P, command=ARG,ARG.
     #[arg(long)]
     pub(crate) ready: Vec<String>,
     #[arg(long)]

@@ -646,7 +646,7 @@ EnvValue = Union[Scalar, EnvValueSecret]
 EnvMapOrList = Union[Mapping[str, EnvValue], Sequence[str]]
 IdmapSpec = Union[IdmapMode, IdmapMap, IdmapRaw]
 PortSpec = Union[str, PortMapping, ProxyPort]
-ReadyCheck = Union[Literal["running", "agent", "default_route"], ReadyCheckUserExists, ReadyCheckPathWritable, ReadyCheckCommand]
+ReadyCheck = Union[Literal["running", "agent", "default_route", "network"], ReadyCheckUserExists, ReadyCheckPathWritable, ReadyCheckCommand]
 VolumeSpec = Union[str, VolumeMount]
 
 __all__ = [

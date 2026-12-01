@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::client::{Client, encode_segment};
 use crate::error::{Error, Result};
-use crate::exec::{self, ExecOptions, ExecOutput, ExecStream, Stdin};
+use crate::exec::{self, ExecOptions, ExecOutput, ExecStream};
 use crate::idmap::SubIds;
 use crate::lock::NameLock;
 pub mod expiry;
@@ -17,6 +17,7 @@ pub mod images;
 mod options;
 mod pool;
 mod prune;
+mod ready;
 mod update;
 
 use crate::plan::{
@@ -27,6 +28,7 @@ use crate::spec::{ExecDefaults, PortSpec, ReadyCheck, SandboxSpec};
 pub use options::{EnsureOptions, own_volumes};
 pub use pool::resolve_for;
 pub use prune::{PruneItem, prune_missing_path};
+pub use ready::{has_default_route, wait_ready};
 #[doc(hidden)]
 pub use update::update_instance;
 
@@ -678,150 +680,6 @@ fn add_port_searching(
     )))
 }
 
-/// Parse `/proc/net/route` and `/proc/net/ipv6_route` for a default route.
-pub fn has_default_route(route_v4: &str, route_v6: &str) -> bool {
-    let v4 = route_v4.lines().skip(1).any(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        f.len() > 3
-            && f[1] == "00000000"
-            && u32::from_str_radix(f[3], 16)
-                .map(|fl| fl & 1 == 1)
-                .unwrap_or(false)
-    });
-    let v6 = route_v6.lines().any(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        f.len() >= 10 && f[0].chars().all(|c| c == '0') && f[1] == "00" && f[9] != "lo"
-    });
-    v4 || v6
-}
-
-/// Run readiness checks in order, each polled until the shared deadline.
-#[expect(
-    clippy::excessive_nesting,
-    reason = "predates the lint ratchet; split it when next changed"
-)]
-pub fn wait_ready(
-    client: &Client,
-    name: &str,
-    checks: &[ReadyCheck],
-    timeout: Duration,
-    exec_defaults: &ExecDefaults,
-) -> Result<()> {
-    let started = Instant::now();
-    let mut restarted = false;
-    for check in checks {
-        let mut last;
-        let mut stopped_since: Option<Instant> = None;
-        loop {
-            match run_check(client, name, check, exec_defaults) {
-                Ok(true) => break,
-                Ok(false) => last = "not yet".into(),
-                Err(e) => last = e.to_string(),
-            }
-            // An instance that stopped (crashed, powered off) will not get ready
-            // by waiting. A reboot (common on a VM's first boot) passes through
-            // Stopped briefly, so only a sustained stop counts. incus 7.0.1 sometimes
-            // fails to complete a guest-initiated reboot (two concurrent onStop
-            // hooks; fixed upstream in lxc/incus#3997), leaving it Stopped, so
-            // start it once more before failing fast instead of at the deadline.
-            if let Ok(Some(a)) = get_actual(client, name) {
-                if a.running() || a.status.eq_ignore_ascii_case("starting") {
-                    stopped_since = None;
-                } else if stopped_since.get_or_insert_with(Instant::now).elapsed()
-                    >= Duration::from_secs(30)
-                {
-                    if !restarted {
-                        restarted = true;
-                        stopped_since = None;
-                        if start_instance(client, name).is_ok() {
-                            continue;
-                        }
-                    }
-                    return Err(Error::NotReady {
-                        sandbox: name.into(),
-                        check: check.to_string(),
-                        detail: format!(
-                            "instance is {} (it stopped while getting ready{}; see `incus info --show-log {name}`)",
-                            a.status,
-                            if restarted {
-                                ", and a restart did not stick"
-                            } else {
-                                ""
-                            }
-                        ),
-                        waited: started.elapsed(),
-                    });
-                }
-            }
-            if started.elapsed() >= timeout {
-                return Err(Error::NotReady {
-                    sandbox: name.into(),
-                    check: check.to_string(),
-                    detail: last,
-                    waited: started.elapsed(),
-                });
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
-    Ok(())
-}
-
-fn run_check(
-    client: &Client,
-    name: &str,
-    check: &ReadyCheck,
-    defaults: &ExecDefaults,
-) -> Result<bool> {
-    let cap = |argv: &[&str]| -> Result<ExecOutput> {
-        let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        exec::run_captured(
-            client,
-            name,
-            &argv,
-            &exec::Request::default(),
-            Stdin::Null,
-            Some(Duration::from_secs(20)),
-        )
-    };
-    Ok(match check {
-        ReadyCheck::Running => get_actual(client, name)?.is_some_and(|a| a.running()),
-        ReadyCheck::Agent => cap(&["true"])?.success(),
-        ReadyCheck::DefaultRoute => {
-            let v4 = cap(&["cat", "/proc/net/route"])?;
-            let v6 = cap(&["cat", "/proc/net/ipv6_route"]).unwrap_or_default();
-            has_default_route(&v4.stdout_text(), &v6.stdout_text())
-        }
-        ReadyCheck::UserExists(u) => cap(&["getent", "passwd", u])?.success(),
-        ReadyCheck::PathWritable(p) => {
-            let argv = vec!["test".to_string(), "-w".into(), p.clone()];
-            let req = exec::build_request(
-                client,
-                name,
-                &argv,
-                &ExecDefaults {
-                    user: defaults.user.clone(),
-                    ..Default::default()
-                },
-                &ExecOptions::default(),
-            )?;
-            exec::start_with_timeout(
-                client,
-                name,
-                req,
-                Stdin::Null,
-                Some(Duration::from_secs(20)),
-            )?
-            .collect_output()?
-            .success()
-        }
-        ReadyCheck::Command(argv) => {
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-            cap(&argv)?.success()
-        }
-    })
-}
-
 /// Lock, plan, apply, wait for readiness.
 pub fn ensure(
     client: &Client,
@@ -1018,15 +876,16 @@ impl Sandbox {
 
     /// Handle on an existing sandbox.
     pub fn get(client: &Client, name: &str) -> Result<Sandbox> {
-        if get_actual(client, name)?.is_none() {
+        let Some(a) = get_actual(client, name)? else {
             return Err(Error::NotFound(format!("sandbox {name}")));
-        }
+        };
+        let vm = a.instance_type == "virtual-machine";
         Ok(Sandbox {
             client: client.clone(),
             name: name.into(),
             exec_defaults: ExecDefaults::default(),
-            ready: vec![ReadyCheck::Running],
-            ready_timeout: Duration::from_secs(60),
+            ready: plan::default_ready(vm),
+            ready_timeout: Duration::from_secs(if vm { 300 } else { 60 }),
         })
     }
 

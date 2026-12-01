@@ -19,7 +19,7 @@ it; relative paths resolve against that directory.
 When it starts, the server writes one hello line:
 
 ```json
-{"isb": "4.7.2", "protocol": 1}
+{"isb": "4.8.0", "protocol": 1}
 ```
 
 A client checks `protocol` and refuses versions it does not know.
@@ -124,7 +124,7 @@ Every method accepts an optional `project` (incus project) param.
 | `sandbox.start` | `name` | null, once running |
 | `sandbox.stop` | `name`, `force?`, `timeout?` (`"30s"`) | null |
 | `sandbox.restart` | `name` | null |
-| `sandbox.wait_ready` | `name`, `ready?` (checks, default `["running"]`), `ready_timeout?` (`"60s"`), `exec?` (exec defaults `{user, cwd, env, login}`, for `path_writable`) | null |
+| `sandbox.wait_ready` | `name`, `ready?` (checks, default `["running", "network"]`), `ready_timeout?` (`"60s"`), `exec?` (exec defaults `{user, cwd, env, login}`, for `path_writable`) | null |
 | `sandbox.add_port` | `name`, `port` (a `ports` entry) | `{listen}`: the address in use |
 | `sandbox.remove_device` | `name`, `device` | `{removed}` |
 
@@ -205,7 +205,7 @@ All take `files` (default `./isb.yaml` plus `./isb.override.yaml` if present),
 ## Example session
 
 ```text
-<- {"isb":"4.7.2","protocol":1}
+<- {"isb":"4.8.0","protocol":1}
 -> {"id":1,"method":"sandbox.ensure","params":{"spec":{"name":"web","image":"dev-base","cpus":2}}}
 <- {"id":1,"event":"progress","data":"web: creating from dev-base"}
 <- {"id":1,"event":"progress","data":"web: starting"}

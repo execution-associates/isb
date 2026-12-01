@@ -274,7 +274,7 @@ impl Server {
                     Some(s) => flex::parse_duration(s).map_err(Error::Invalid)?,
                     None => Duration::from_secs(60),
                 };
-                let checks = a.ready.unwrap_or_else(|| vec![ReadyCheck::Running]);
+                let checks = a.ready.unwrap_or_else(|| crate::plan::default_ready(false));
                 sandbox::wait_ready(&self.client(&a.project), &a.name, &checks, t, &a.exec)?;
                 Ok(Value::Null)
             }

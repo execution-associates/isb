@@ -890,13 +890,7 @@ pub fn resolve(
         devices,
         volumes,
         owners,
-        ready: spec.ready.clone().unwrap_or_else(|| {
-            if vm {
-                vec![ReadyCheck::Running, ReadyCheck::Agent]
-            } else {
-                vec![ReadyCheck::Running]
-            }
-        }),
+        ready: spec.ready.clone().unwrap_or_else(|| default_ready(vm)),
         ready_timeout,
         exec: spec.exec_defaults(),
         idmap_mode,
@@ -910,6 +904,17 @@ pub fn resolve(
         before_start: None,
         expires: spec.expires.as_deref().map(Expires::parse).transpose()?,
     })
+}
+
+/// The readiness checks of a spec without `ready:`. Running is not enough: a
+/// command run the moment it returns would find no address and no resolver
+/// yet (DHCP takes about a second in a container).
+pub fn default_ready(vm: bool) -> Vec<ReadyCheck> {
+    if vm {
+        vec![ReadyCheck::Running, ReadyCheck::Agent, ReadyCheck::Network]
+    } else {
+        vec![ReadyCheck::Running, ReadyCheck::Network]
+    }
 }
 
 /// Instance state as incus reports it.

@@ -692,9 +692,9 @@ fn vm_rules() {
     let d = r(&s).unwrap();
     // A host bind mount into a VM is translated by virtiofsd: only the service
     // user (root here, no `user:`) exists on the host side, as the invoking
-    // user. The default readiness waits for the agent.
+    // user. The default readiness waits for the agent first.
     assert_eq!(d.config["raw.idmap"], "both 1000 0");
-    assert_eq!(d.ready, vec![ReadyCheck::Running, ReadyCheck::Agent]);
+    assert_eq!(d.ready[..2], [ReadyCheck::Running, ReadyCheck::Agent]);
     assert_eq!(d.ready_timeout, Duration::from_secs(300));
     let s2 = s
         .clone()

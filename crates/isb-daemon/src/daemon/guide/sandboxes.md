@@ -49,5 +49,7 @@ image's `command` is its whole command line, and its `user` must be numeric.
 VMs need a VM image (`images:ubuntu/24.04/cloud`), take tens of seconds to
 boot, and wait for the incus agent before exec works.
 
-Readiness (`ready`): `running`, `default_route`, `agent` (VMs),
-`{user_exists: U}`, `{path_writable: P}`, `{command: [argv]}`.
+Readiness (`ready`): `running`, `network`, `default_route`, `agent` (VMs),
+`{user_exists: U}`, `{path_writable: P}`, `{command: [argv]}`. The default,
+`[running, network]` (VMs: `[running, agent, network]`), waits for an address
+and a resolver, so exec right after create can reach the internet by name.

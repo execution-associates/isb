@@ -70,7 +70,7 @@ incus has the machinery. isb makes it declarative and dependable:
 | Kernel | shares the host's | its own (qemu) |
 | Boot | about a second after Running | tens of seconds (50 to 90 s under nested virtualization) |
 | Image | any image | a VM image, such as `images:ubuntu/24.04/cloud` |
-| Default readiness | `[running]`, 60 s | `[running, agent]`, 300 s: exec goes through the incus agent |
+| Default readiness | `[running, network]`, 60 s | `[running, agent, network]`, 300 s: exec goes through the incus agent |
 | Bind mounts | idmapped, inotify works | virtiofs: host-side edits do not reach file watchers inside (use polling) |
 | Ports | either direction | host-bound only, through incus' NAT mode |
 | `privileged`, custom `idmap` | allowed | errors |
@@ -130,6 +130,7 @@ and `isb create`, retried every 250 ms until a shared deadline:
 |---|---|
 | `running` | incus reports the instance Running |
 | `agent` | a command runs through the incus agent (a VM's agent answers exec) |
+| `network` | the guest has an address and a resolver with a nameserver (part of the default) |
 | `default_route` | the guest has a default route |
 | `{user_exists: U}` | `getent passwd U` succeeds |
 | `{path_writable: P}` | `P` is writable by the service's user |
