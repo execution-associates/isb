@@ -599,8 +599,13 @@ mod tests {
         assert!(e.contains("timed out"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(l);
+        // macOS may still reset the first connection after the listener
+        // closes, instead of refusing it.
         let e = http(&probe(&format!("http://127.0.0.1:{port}/"))).unwrap_err();
-        assert!(e.contains("cannot connect"), "{e}");
+        assert!(
+            e.contains("cannot connect") || e.contains("reset by peer"),
+            "{e}"
+        );
         let e = tcp("127.0.0.1", port, Duration::from_secs(1), true).unwrap_err();
         assert!(e.contains("cannot connect"), "{e}");
     }
