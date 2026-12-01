@@ -191,9 +191,9 @@ pub struct Event {
     /// `net.failed` (two instances share an address, or one has no pin),
     /// `backup.succeeded`, `backup.failed`, `restore.succeeded`,
     /// `restore.failed`, `job.succeeded`, `job.failed`, `cert.issued`,
-    /// `cert.failed`, `secret.rotated` (a new secret version reached a
-    /// service, saying what its `on_change` does), `preview.created`,
-    /// `preview.removed` (a preview's
+    /// `cert.failed`, `tunnel.failed`, `tunnel.recovered` (Cloudflare),
+    /// `secret.rotated` (a new secret version reached a service, saying what
+    /// its `on_change` does), `preview.created`, `preview.removed` (its
     /// deploys are `deploy.*` under its own stack). Most events have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,

@@ -226,7 +226,8 @@ isb serve --ingress-tunnels ...                                    # or with pub
   `--cloudflare-deny-tunnel`, and one whose `config_src` is not
   `cloudflare`: writing a locally managed tunnel's configuration converts it
   to remotely managed with no way back. An unchanged table is not rewritten.
-  A refusal writes nothing and shows as the tunnel's error in `isb ingress`.
+  A refusal writes nothing and shows as the tunnel's error in `isb ingress`
+  until a sync succeeds.
 - **Platform-managed orgs.** On a server that runs many orgs in one
   Cloudflare account, no org should hold a token for it: a token there
   reaches every other org's tunnels and DNS. Instead `isb serve
@@ -238,11 +239,19 @@ isb serve --ingress-tunnels ...                                    # or with pub
   sync needs the org's `--cloudflare-account` and `--cloudflare-tunnel` (the
   tunnel id, set by a platform admin, or by isb when it creates the tunnel),
   and refuses a tunnel token naming any other tunnel, since the token is the
-  org's own secret. It also refuses when the live table routes a hostname
-  the org does not serve and isb did not publish (its CNAME does not carry
-  isb's comment), since replacing the table would delete a row someone else
-  wrote. A setting change syncs at once; a refused or withheld sync retries
-  every minute.
+  org's own secret. Rules in the live table that isb did not write are
+  kept: a row for a hostname the org does not serve and isb did not publish
+  (its CNAME does not carry isb's comment), and any rule of another shape (a
+  path, another origin, `originRequest` settings, another catch-all). They
+  go back first and unchanged whenever the table is replaced, with their
+  hostnames' records, and `isb ingress` lists them. A claimed hostname such
+  a rule already routes whole is not published, and says why; every other
+  hostname still is. A setting change syncs at once; a refused or withheld
+  sync retries every minute.
+- **Problems are raised, once each.** When a tunnel's sync is refused or
+  fails, or a claimed hostname is withheld, isb raises `tunnel.failed` on
+  the org's `isb-tunnel` stack, and `tunnel.recovered` once every claimed
+  hostname is published again ([notifications](notifications.md)).
   An org's own `cloudflare-api-token` for an account the server manages is
   refused.
 - **A platform-managed org needs no tunnel of its own to start.** In

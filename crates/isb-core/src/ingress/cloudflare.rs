@@ -107,6 +107,10 @@ pub struct SyncReport {
     /// Live hostnames no Access application covers and not declared public:
     /// kept, since removing them would take them down, and reported.
     pub unprotected: Vec<String>,
+    /// With [`Guards::keep_foreign`]: rules isb did not write, kept as they
+    /// are when the table is replaced.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<String>,
 }
 
 /// How far [`sync`] may go.
@@ -127,10 +131,14 @@ pub struct Guards {
     /// Tunnels nothing in isb may write: the host's own, locally managed
     /// tunnels and those another controller owns.
     pub deny_tunnels: Vec<String>,
-    /// Refuse when the live table routes a hostname the org does not claim.
-    /// The table is replaced whole, so such a row would be deleted, and it was
-    /// written by someone else.
-    pub refuse_unclaimed: bool,
+    /// Keep the live rules isb did not write: a row for a hostname the org
+    /// does not claim and isb did not publish, and any rule of another shape
+    /// (a path, another origin, `originRequest` settings, another catch-all).
+    /// They go back first, unchanged, when the table is replaced, so a rule
+    /// added by hand outside isb is never deleted. A claimed hostname such a
+    /// rule already routes whole is withheld and reported skipped; every
+    /// other hostname is still published.
+    pub keep_foreign: bool,
     /// Publish a hostname only once a self-hosted Access application covers
     /// it, unless it is in [`SyncPlan::public`]. A hostname whose route went
     /// out first is a window in which the origin answers anyone.
@@ -342,20 +350,9 @@ impl Api {
         }
     }
 
-    /// Replace the tunnel's ingress rules: each hostname to `origin`, then
-    /// a 404 for anything else.
-    pub fn put_ingress(
-        &self,
-        account: &str,
-        tunnel: &str,
-        hosts: &[String],
-        origin: &str,
-    ) -> Result<()> {
-        let mut ingress: Vec<Value> = hosts
-            .iter()
-            .map(|h| json!({"hostname": h, "service": origin, "originRequest": {}}))
-            .collect();
-        ingress.push(json!({"service": "http_status:404"}));
+    /// Replace the tunnel's ingress rules with `ingress`, in order (the last
+    /// must be a catch-all).
+    pub fn put_ingress(&self, account: &str, tunnel: &str, ingress: &[Value]) -> Result<()> {
         self.call(
             "PUT",
             &format!(
@@ -405,6 +402,7 @@ impl Api {
                 origin_request: r["originRequest"]
                     .as_object()
                     .is_some_and(|o| !o.is_empty()),
+                raw: r.clone(),
             })
             .collect())
     }
@@ -438,14 +436,16 @@ impl Api {
     }
 }
 
-/// One rule of a tunnel's live table, as far as isb compares it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One rule of a tunnel's live table.
+#[derive(Debug, Clone, PartialEq)]
 pub struct LiveRule {
     pub host: Option<String>,
     pub path: Option<String>,
     pub service: String,
     /// The rule carries `originRequest` settings.
     pub origin_request: bool,
+    /// The rule as Cloudflare returned it, written back unchanged when kept.
+    pub raw: Value,
 }
 
 impl LiveRule {
@@ -465,30 +465,24 @@ impl LiveRule {
     }
 }
 
-/// isb writes one plain row per hostname to the org's origin and a 404
-/// catch-all. A row of any other shape (a path, another origin,
-/// `originRequest` settings) is someone else's, and replacing the table would
-/// drop it while its hostname stays, so comparing hostnames alone would not
-/// show the loss.
-fn foreign_rules(rules: &[LiveRule], origin: &str) -> Option<String> {
-    let odd: Vec<String> = rules
-        .iter()
-        .filter(|r| {
-            r.path.is_some()
-                || r.origin_request
-                || match &r.host {
-                    Some(_) => r.service != origin,
-                    None => r.service != "http_status:404",
-                }
-        })
-        .map(LiveRule::describe)
-        .collect();
-    (!odd.is_empty()).then(|| {
-        format!(
-            "its table has rules isb does not write (a path, another origin, or originRequest settings), which replacing the table would delete: {}",
-            odd.join(", ")
-        )
-    })
+impl LiveRule {
+    /// Whether isb writes rules of this shape: one plain row per hostname to
+    /// the org's origin, or the 404 catch-all. Any other (a path, another
+    /// origin, `originRequest` settings, another catch-all) is someone
+    /// else's.
+    fn isb_shaped(&self, origin: &str) -> bool {
+        !self.origin_request
+            && self.path.is_none()
+            && match &self.host {
+                Some(_) => self.service == origin,
+                None => self.service == "http_status:404",
+            }
+    }
+}
+
+/// The row isb writes for a hostname.
+fn isb_rule(host: &str, origin: &str) -> Value {
+    json!({"hostname": host, "service": origin, "originRequest": {}})
 }
 
 /// Keep only the hostnames an Access application covers or the org declares
@@ -558,9 +552,98 @@ pub struct SyncPlan {
     pub public: Vec<String>,
 }
 
+/// What [`table`] settled.
+struct Table {
+    /// The hostnames isb routes, sorted.
+    hosts: Vec<String>,
+    /// Hostnames only kept rules route: their CNAMEs must stay.
+    kept_hosts: Vec<String>,
+}
+
+/// Whether isb published `host` on the tunnel: its CNAME carries isb's
+/// comment. Read from DNS, so it holds across restarts.
+fn published_by_isb(api: &Api, plan: &SyncPlan, host: &str) -> Result<bool> {
+    let target = format!("{}.cfargotunnel.com", plan.tunnel);
+    let zone = match &plan.zone {
+        Some(z) => Some(z.clone()),
+        None => api.zone_for(host)?,
+    };
+    Ok(match zone {
+        Some(z) => api
+            .records(&z, &format!("name={}", seg(host)))?
+            .iter()
+            .any(|r| r["content"] == json!(target) && r["comment"] == json!(RECORD_COMMENT)),
+        None => false,
+    })
+}
+
+/// Someone else's rules in a live table, which [`Guards::keep_foreign`] keeps.
+#[derive(Default)]
+struct Foreign<'a> {
+    /// In their live order.
+    kept: Vec<&'a LiveRule>,
+    /// Their catch-all, which stays last.
+    catch_all: Option<&'a LiveRule>,
+    /// Claimed hostnames a kept rule routes whole, withheld from `hosts`.
+    shadowed: Vec<String>,
+}
+
+/// Find the rules isb did not write, and withhold from `hosts` (reported
+/// skipped) each claimed hostname one of them routes whole, which would never
+/// reach isb's row after it.
+fn foreign<'a>(
+    api: &Api,
+    plan: &SyncPlan,
+    rules: &'a [LiveRule],
+    hosts: &mut Vec<String>,
+    report: &mut SyncReport,
+) -> Result<Foreign<'a>> {
+    let mut f = Foreign::default();
+    for r in rules {
+        let shaped = r.isb_shaped(&plan.origin);
+        match &r.host {
+            None if shaped => {}
+            None if r.path.is_none() => f.catch_all = Some(r),
+            Some(h) if shaped => {
+                if !hosts.contains(h) && !published_by_isb(api, plan, h)? {
+                    f.kept.push(r);
+                }
+            }
+            _ => f.kept.push(r),
+        }
+    }
+    let shadowed: Vec<(String, String)> = hosts
+        .iter()
+        .filter_map(|h| {
+            f.kept
+                .iter()
+                .find(|r| {
+                    r.path.is_none()
+                        && !r.isb_shaped(&plan.origin)
+                        && r.host.as_deref().is_some_and(|p| host_matches(p, h))
+                })
+                .map(|r| (h.clone(), r.describe()))
+        })
+        .collect();
+    for (h, d) in &shadowed {
+        report.skipped.push(format!(
+            "{h}: not published: the tunnel's table routes it with a rule isb did not write ({d}); remove that rule for isb to publish it"
+        ));
+    }
+    hosts.retain(|h| !shadowed.iter().any(|(s, _)| s == h));
+    report.kept = f
+        .kept
+        .iter()
+        .chain(f.catch_all.iter())
+        .map(|r| r.describe())
+        .collect();
+    f.shadowed = shadowed.into_iter().map(|(h, _)| h).collect();
+    Ok(f)
+}
+
 /// The guards, then the tunnel's table: refuses, or writes it (unless it is
-/// unchanged or this is a plan) and returns the sorted hostnames.
-fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<String>> {
+/// unchanged or this is a plan) and returns the hostnames it routes.
+fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Table> {
     let refuse = |m: String| Error::Forbidden(format!("cloudflare tunnel {}: {m}", plan.tunnel));
     if plan
         .guards
@@ -580,22 +663,31 @@ fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<Stri
     hosts.sort();
     hosts.dedup();
     let rules = api.ingress(&plan.account, &plan.tunnel)?;
-    if plan.guards.refuse_unclaimed {
-        if let Some(m) = foreign_rules(&rules, &plan.origin) {
-            return Err(refuse(m));
-        }
-    }
-    let live: Vec<(Option<String>, String)> = rules
+    let mut live_hosts: Vec<String> = rules.iter().filter_map(|r| r.host.clone()).collect();
+    live_hosts.sort();
+    live_hosts.dedup();
+    let Foreign {
+        kept,
+        catch_all,
+        shadowed: shadowed_hosts,
+    } = if plan.guards.keep_foreign {
+        foreign(api, plan, &rules, &mut hosts, report)?
+    } else {
+        Foreign::default()
+    };
+    let mut kept_hosts: Vec<String> = kept
         .iter()
-        .map(|r| (r.host.clone(), r.service.clone()))
+        .filter_map(|r| r.host.clone())
+        .chain(shadowed_hosts)
         .collect();
-    let live_hosts: Vec<String> = live.iter().filter_map(|(h, _)| h.clone()).collect();
+    kept_hosts.sort();
+    kept_hosts.dedup();
     if plan.guards.require_access {
         withhold_unprotected(api, plan, &mut hosts, &live_hosts, report)?;
     }
     report.table_removed = live_hosts
         .iter()
-        .filter(|h| !hosts.contains(h))
+        .filter(|h| !hosts.contains(h) && !kept_hosts.contains(h))
         .cloned()
         .collect();
     report.table_added = hosts
@@ -603,51 +695,27 @@ fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<Stri
         .filter(|h| !live_hosts.contains(h))
         .cloned()
         .collect();
-    if plan.guards.refuse_unclaimed && !report.table_removed.is_empty() {
-        // A row isb published carries a CNAME commented as isb's; any other
-        // row was written by someone else, and replacing the table would
-        // delete it. Read from DNS, so it holds across restarts.
-        let target = format!("{}.cfargotunnel.com", plan.tunnel);
-        let mut foreign = Vec::new();
-        for h in &report.table_removed {
-            let zone = match &plan.zone {
-                Some(z) => Some(z.clone()),
-                None => api.zone_for(h)?,
-            };
-            let ours = match zone {
-                Some(z) => api
-                    .records(&z, &format!("name={}", seg(h)))?
-                    .iter()
-                    .any(|r| {
-                        r["content"] == json!(target) && r["comment"] == json!(RECORD_COMMENT)
-                    }),
-                None => false,
-            };
-            if !ours {
-                foreign.push(h.clone());
-            }
-        }
-        if !foreign.is_empty() {
-            return Err(refuse(format!(
-                "its table routes hostnames this org does not serve and isb did not publish, which replacing the table would delete: {}",
-                foreign.join(", ")
-            )));
-        }
-    }
-    let mut wanted: Vec<(Option<String>, String)> = hosts
+    let mut ingress: Vec<Value> = kept.iter().map(|r| r.raw.clone()).collect();
+    ingress.extend(hosts.iter().map(|h| isb_rule(h, &plan.origin)));
+    ingress
+        .push(catch_all.map_or_else(|| json!({"service": "http_status:404"}), |r| r.raw.clone()));
+    let mut have: Vec<String> = rules.iter().map(LiveRule::describe).collect();
+    let mut want: Vec<String> = kept
         .iter()
-        .map(|h| (Some(h.clone()), plan.origin.clone()))
+        .map(|r| r.describe())
+        .chain(hosts.iter().map(|h| format!("{h} -> {}", plan.origin)))
+        .chain(std::iter::once(catch_all.map_or_else(
+            || "(catch-all) -> http_status:404".to_string(),
+            |r| r.describe(),
+        )))
         .collect();
-    wanted.push((None, "http_status:404".into()));
-    let mut have = live.clone();
     have.sort();
-    let mut want_sorted = wanted.clone();
-    want_sorted.sort();
-    report.table_unchanged = have == want_sorted;
+    want.sort();
+    report.table_unchanged = have == want;
     if plan.mode == Mode::Sync && !report.table_unchanged {
-        api.put_ingress(&plan.account, &plan.tunnel, &hosts, &plan.origin)?;
+        api.put_ingress(&plan.account, &plan.tunnel, &ingress)?;
     }
-    Ok(hosts)
+    Ok(Table { hosts, kept_hosts })
 }
 
 /// Point the tunnel's ingress at the org's listener and keep a proxied
@@ -658,16 +726,15 @@ fn table(api: &Api, plan: &SyncPlan, report: &mut SyncReport) -> Result<Vec<Stri
 /// tunnel that is not remotely managed: a PUT to a locally managed tunnel's
 /// configuration converts it to remotely managed, with no way back, and the
 /// cloudflared reading its config file stops being what routes it. With
-/// [`Guards::refuse_unclaimed`] it also refuses when the live table routes a
-/// hostname `plan.hosts` lacks, or has a rule isb would not write (a path,
-/// another origin, `originRequest` settings). In [`Mode::Plan`] it reads all of that and
+/// [`Guards::keep_foreign`] it keeps the live rules isb did not write, and
+/// their hostnames' records. In [`Mode::Plan`] it reads all of that and
 /// reports what it would change, writing nothing.
 pub fn sync(api: &Api, plan: &SyncPlan) -> Result<SyncReport> {
     let mut report = SyncReport {
         planned: plan.mode == Mode::Plan,
         ..SyncReport::default()
     };
-    let hosts = table(api, plan, &mut report)?;
+    let Table { hosts, kept_hosts } = table(api, plan, &mut report)?;
     let write = plan.mode == Mode::Sync;
     report.ingress_rules = hosts.len();
     let target = format!("{}.cfargotunnel.com", plan.tunnel);
@@ -736,7 +803,10 @@ pub fn sync(api: &Api, plan: &SyncPlan) -> Result<SyncReport> {
         let ours = api.records(&zone, &format!("type=CNAME&content={}", seg(&target)))?;
         for r in ours {
             let name = r["name"].as_str().unwrap_or_default().to_string();
-            if r["comment"] == json!(RECORD_COMMENT) && !hosts.contains(&name) {
+            if r["comment"] == json!(RECORD_COMMENT)
+                && !hosts.contains(&name)
+                && !kept_hosts.contains(&name)
+            {
                 let id = r["id"].as_str().unwrap_or_default();
                 if write {
                     api.call(
@@ -1073,8 +1143,13 @@ mod tests {
         assert!(f.log.lock().unwrap().is_empty());
     }
 
+    /// The table's rules, as written.
+    fn live(f: &Fake) -> Vec<Value> {
+        f.table.lock().unwrap().clone()
+    }
+
     #[test]
-    fn unclaimed_live_rows_are_refused_when_guarded() {
+    fn unclaimed_live_rows_are_kept_when_guarded() {
         let f = fake();
         *f.table.lock().unwrap() = vec![
             json!({"hostname": "app.example.com", "service": "http://10.70.1.1:8480"}),
@@ -1082,25 +1157,48 @@ mod tests {
             json!({"service": "http_status:404"}),
         ];
         let api = Api::new(&f.base, "api-tok");
-        let mut plan = plan_for(&["app.example.com"]);
-        plan.guards.refuse_unclaimed = true;
-        let e = sync(&api, &plan).unwrap_err();
-        assert!(e.to_string().contains("pm.example.com"), "{e}");
-        assert!(writes(&f).is_empty(), "{:?}", writes(&f));
+        let mut plan = plan_for(&["app.example.com", "new.example.com"]);
+        plan.guards.keep_foreign = true;
+        let r = sync(&api, &plan).unwrap();
+        assert!(r.table_removed.is_empty(), "{:?}", r.table_removed);
+        assert_eq!(r.kept, vec!["pm.example.com -> http://10.70.1.1:8480"]);
+        assert_eq!(r.table_added, vec!["new.example.com"]);
+        assert_eq!(
+            live(&f),
+            vec![
+                json!({"hostname": "pm.example.com", "service": "http://10.70.1.1:8480"}),
+                isb_rule("app.example.com", "http://10.70.1.1:8480"),
+                isb_rule("new.example.com", "http://10.70.1.1:8480"),
+                json!({"service": "http_status:404"}),
+            ]
+        );
+        // The next pass finds it unchanged.
+        let r = sync(&api, &plan).unwrap();
+        assert!(r.table_unchanged);
 
         // Unguarded, the same table is replaced and the report names the loss.
-        plan.guards.refuse_unclaimed = false;
+        plan.guards.keep_foreign = false;
         let r = sync(&api, &plan).unwrap();
         assert_eq!(r.table_removed, vec!["pm.example.com"]);
     }
 
     #[test]
-    fn a_rule_isb_does_not_write_is_refused_when_guarded() {
+    fn a_rule_isb_does_not_write_is_kept_and_withholds_only_what_it_routes() {
         let row = |h: &str| json!({"hostname": h, "service": "http://10.70.1.1:8480"});
-        for odd in [
-            json!({"hostname": "app.example.com", "path": "^/_daemon/", "service": "http://10.70.1.40:34096"}),
-            json!({"hostname": "other.example.com", "service": "http://10.70.1.9:80"}),
-            json!({"hostname": "app.example.com", "service": "http://10.70.1.1:8480", "originRequest": {"noTLSVerify": true}}),
+        // (the rule, the claimed hostname it keeps off isb's row, if any)
+        for (odd, shadowed) in [
+            (
+                json!({"hostname": "app.example.com", "path": "^/_daemon/", "service": "http://10.70.1.40:34096"}),
+                None,
+            ),
+            (
+                json!({"hostname": "other.example.com", "service": "http://10.70.1.9:80"}),
+                Some("other.example.com"),
+            ),
+            (
+                json!({"hostname": "app.example.com", "service": "http://10.70.1.1:8480", "originRequest": {"noTLSVerify": true}}),
+                Some("app.example.com"),
+            ),
         ] {
             let f = fake();
             *f.table.lock().unwrap() = vec![
@@ -1110,14 +1208,68 @@ mod tests {
             ];
             let api = Api::new(&f.base, "api-tok");
             let mut plan = plan_for(&["app.example.com", "other.example.com"]);
-            plan.guards.refuse_unclaimed = true;
-            let e = sync(&api, &plan).unwrap_err();
-            assert!(
-                e.to_string().contains("rules isb does not write"),
-                "{odd}: {e}"
-            );
-            assert!(writes(&f).is_empty(), "{:?}", writes(&f));
+            plan.guards.keep_foreign = true;
+            let r = sync(&api, &plan).unwrap();
+            let t = live(&f);
+            assert_eq!(t[0], odd, "the kept rule goes first, unchanged");
+            assert_eq!(r.kept.len(), 1, "{odd}: {:?}", r.kept);
+            let published: Vec<&str> = t[1..]
+                .iter()
+                .filter_map(|r| r["hostname"].as_str())
+                .collect();
+            for h in ["app.example.com", "other.example.com"] {
+                assert_eq!(
+                    published.contains(&h),
+                    shadowed != Some(h),
+                    "{odd}: {h} in {published:?}"
+                );
+            }
+            match shadowed {
+                Some(h) => assert!(
+                    r.skipped.iter().any(|s| s
+                        .starts_with(&format!("{h}: not published: the tunnel's table routes it"))),
+                    "{:?}",
+                    r.skipped
+                ),
+                None => assert!(r.skipped.is_empty(), "{:?}", r.skipped),
+            }
         }
+    }
+
+    #[test]
+    fn a_kept_rule_keeps_its_record_and_a_kept_catch_all_stays_last() {
+        let f = fake();
+        f.records.lock().unwrap().push(json!({"id": "r-mine", "type": "CNAME", "name": "mine.example.com", "content": "tun-1.cfargotunnel.com", "comment": RECORD_COMMENT}));
+        let path = json!({"hostname": "mine.example.com", "path": "^/x/", "service": "http://10.70.1.40:9"});
+        let last = json!({"service": "http://10.70.1.9:80"});
+        *f.table.lock().unwrap() = vec![
+            path.clone(),
+            json!({"hostname": "mine.example.com", "service": "http://10.70.1.1:8480"}),
+            last.clone(),
+        ];
+        let api = Api::new(&f.base, "api-tok");
+        let mut plan = plan_for(&["app.example.com"]);
+        plan.guards.keep_foreign = true;
+        let r = sync(&api, &plan).unwrap();
+        // isb's own row for a hostname no longer claimed goes; the path rule
+        // routing it stays, and so does its record.
+        assert!(r.table_removed.is_empty(), "{:?}", r.table_removed);
+        assert!(!r.deleted.contains(&"mine.example.com".to_string()));
+        assert!(
+            f.records
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r["id"] == "r-mine")
+        );
+        assert_eq!(
+            live(&f),
+            vec![
+                path,
+                isb_rule("app.example.com", "http://10.70.1.1:8480"),
+                last
+            ]
+        );
     }
 
     #[test]
@@ -1146,7 +1298,7 @@ mod tests {
         ];
         let api = Api::new(&f.base, "api-tok");
         let mut plan = plan_for(&["app.example.com"]);
-        plan.guards.refuse_unclaimed = true;
+        plan.guards.keep_foreign = true;
         let r = sync(&api, &plan).unwrap();
         assert_eq!(r.table_removed, vec!["mine.example.com"]);
 
@@ -1155,8 +1307,9 @@ mod tests {
             row("theirs.example.com"),
             json!({"service": "http_status:404"}),
         ];
-        let e = sync(&api, &plan).unwrap_err();
-        assert!(e.to_string().contains("theirs.example.com"), "{e}");
+        let r = sync(&api, &plan).unwrap();
+        assert_eq!(r.kept, vec!["theirs.example.com -> http://10.70.1.1:8480"]);
+        assert!(r.table_removed.is_empty(), "{:?}", r.table_removed);
     }
 
     #[test]
@@ -1236,9 +1389,7 @@ mod tests {
     fn api_errors_name_the_step() {
         let f = fake();
         let api = Api::new(&f.base, "api-tok");
-        let e = api
-            .put_ingress("acc-x", "tun-1", &[], "http://x")
-            .unwrap_err();
+        let e = api.put_ingress("acc-x", "tun-1", &[]).unwrap_err();
         let s = e.to_string();
         assert!(s.contains("cloudflare PUT /accounts/acc-x"), "{s}");
         assert!(s.contains("no route (7003)"), "{s}");

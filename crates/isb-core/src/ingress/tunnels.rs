@@ -85,6 +85,44 @@ fn target(oi: &OrgIngress, token: &cloudflare::TunnelToken) -> Result<(String, S
     Ok((account.clone(), tunnel.clone()))
 }
 
+/// What keeps an org's claimed hostnames off the internet: the tunnel's
+/// error, else the hostnames its last sync withheld.
+fn problem(ts: &TunnelStatus) -> Option<String> {
+    if let Some(e) = &ts.error {
+        return Some(e.clone());
+    }
+    let skipped = &ts.last_sync.as_ref()?.skipped;
+    (!skipped.is_empty()).then(|| format!("hostnames not published: {}", skipped.join("; ")))
+}
+
+/// Raise `tunnel.failed` when the org's problem changes, and
+/// `tunnel.recovered` when it clears, so a notification channel hears each
+/// once instead of an error that shows only on some passes.
+fn raise(ctl: &Controller, org: &OrgId, ts: &mut TunnelStatus) {
+    let now = problem(ts);
+    if now == ts.alerted {
+        return;
+    }
+    let q = crate::stack::qualified(org, cloudflare::TUNNEL_STACK);
+    match &now {
+        Some(p) => ctl.event(
+            "tunnel.failed",
+            "error",
+            &q,
+            "",
+            format!("cloudflare tunnel: {p}"),
+        ),
+        None => ctl.event(
+            "tunnel.recovered",
+            "info",
+            &q,
+            "",
+            "cloudflare tunnel: every claimed hostname is published".into(),
+        ),
+    }
+    ts.alerted = now;
+}
+
 impl Manager {
     /// A platform-managed org in `sync` without a tunnel token gets a new
     /// remotely managed tunnel, `<prefix><org>`, in its account, and the
@@ -221,6 +259,7 @@ impl Manager {
                 || ts.sync_key != key
                 || crate::stack::now_secs().saturating_sub(ts.last_sync_at) > every;
             if !due {
+                ts.error.clone_from(&ts.sync_error);
                 continue;
             }
             let r = (|| -> Result<cloudflare::SyncReport> {
@@ -245,7 +284,7 @@ impl Manager {
                         mode: c.mode,
                         guards: cloudflare::Guards {
                             deny_tunnels: self.cfg.cloudflare_deny_tunnels.clone(),
-                            refuse_unclaimed: c.platform,
+                            keep_foreign: c.platform,
                             require_access: c.platform,
                         },
                         public: oi.public.clone(),
@@ -273,6 +312,7 @@ impl Manager {
                     }
                     ts.synced_hosts = hosts;
                     ts.last_sync = Some(rep);
+                    ts.sync_error = None;
                 }
                 Err(e) => {
                     // A refusal stands until something changes: retry at
@@ -281,12 +321,18 @@ impl Manager {
                         ts.synced_hosts = hosts;
                     }
                     ts.error = Some(e.to_string());
+                    ts.sync_error.clone_from(&ts.error);
                     ctl.note(
                         "warn",
                         &crate::stack::qualified(org, cloudflare::TUNNEL_STACK),
                         format!("cloudflare tunnel sync failed: {e}"),
                     );
                 }
+            }
+        }
+        for (org, ts) in &mut status {
+            if orgs.get(org).is_some_and(|oi| oi.tunnel) {
+                raise(ctl, org, ts);
             }
         }
         // Orgs that left the tunnel provider: their cloudflared goes.
@@ -454,5 +500,20 @@ mod target_tests {
             target(&oi, &token("acc", "tun-a")).unwrap(),
             ("acc".to_string(), "tun-a".to_string())
         );
+    }
+
+    #[test]
+    fn a_problem_is_the_error_else_the_withheld_hostnames() {
+        let mut ts = TunnelStatus::default();
+        assert_eq!(problem(&ts), None);
+        ts.last_sync = Some(cloudflare::SyncReport::default());
+        assert_eq!(problem(&ts), None);
+        ts.last_sync.as_mut().unwrap().skipped = vec!["a.example.com: not published".into()];
+        assert_eq!(
+            problem(&ts).as_deref(),
+            Some("hostnames not published: a.example.com: not published")
+        );
+        ts.error = Some("refused".into());
+        assert_eq!(problem(&ts).as_deref(), Some("refused"));
     }
 }
