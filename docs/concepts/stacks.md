@@ -101,6 +101,12 @@ minutes, each service serving again before its extra replicas start, instead
 of booting them all against the same disk in one second. Dev sandboxes
 (`restart: no`) do not come back at all.
 
+In an org the replicas get no delay: an org's project is restricted, and
+incus 7.7 refuses `boot.autostart.delay` there
+([`boot`](../reference/compose.md#boot)). Each org's replicas still start one
+at a time in priority order, and incus 7.7 starts at most a quarter of the
+host's CPUs' worth of instances at once, taking turns between orgs.
+
 The daemon reconciles those keys on running replicas in place, with a config
 change incus applies without a restart; they are not part of the revision,
 so a replica made before them is updated, never replaced.

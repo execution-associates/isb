@@ -79,6 +79,7 @@ mod tests {
             registry: None,
             project: "isb-acme".into(),
             oci_dns: None,
+            no_delay: crate::plan::NoDelay::default(),
         };
         let resolve = |s: &crate::spec::SandboxSpec| {
             crate::plan::resolve(s, &Default::default(), &host, Path::new("/"))
