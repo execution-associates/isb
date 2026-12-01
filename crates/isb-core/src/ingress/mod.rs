@@ -187,6 +187,13 @@ pub struct TunnelStatus {
     pub error: Option<String>,
     #[serde(skip)]
     synced_hosts: Vec<String>,
+    /// The last sync's error. It stands in [`Self::error`] until the next
+    /// sync, which may be many passes away.
+    #[serde(skip)]
+    sync_error: Option<String>,
+    /// The problem last raised as `tunnel.failed`, so each is raised once.
+    #[serde(skip)]
+    alerted: Option<String>,
 }
 
 /// Refused routes by (qualified stack, service): (host, path, reason).

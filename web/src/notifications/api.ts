@@ -129,6 +129,14 @@ export const EVENT_GROUPS: { subject: string; label: string; kinds: { kind: stri
     ],
   },
   {
+    subject: "tunnel",
+    label: "Cloudflare tunnel",
+    kinds: [
+      { kind: "tunnel.failed", label: "Failed" },
+      { kind: "tunnel.recovered", label: "Recovered" },
+    ],
+  },
+  {
     subject: "monitor",
     label: "Uptime",
     kinds: [
