@@ -753,7 +753,7 @@ pub(super) fn register(r: &mut Registry, d: Arc<super::Daemon>) -> Result<()> {
     r.register(
         Tool::new(
             "host_inventory",
-            "Every incus project and instance on the host, isb's or not: projects with the org each one is (if any); instances with project, type, status, addresses, and isb's labels (stack, owner). Superadmins only.",
+            "Every incus project and instance on the host, isb's or not: projects with the org each one is (if any); instances with project, type, status, addresses, isb's labels (stack, owner), the instance's own labels (user.*, without isb.*) and its expiry (unix seconds, if isb gave it one). Superadmins only.",
             empty(),
             move |_a, _c| inventory(&dd),
         )
@@ -863,6 +863,21 @@ fn inventory(d: &super::Daemon) -> Result<Value> {
                         .unwrap_or_default();
                     let stack = label("isb.stack");
                     let owner = label(super::LABEL_OWNER);
+                    // The instance's own labels (user.*), without isb's bookkeeping.
+                    let labels: serde_json::Map<String, Value> = cfg
+                        .as_object()
+                        .map(|c| {
+                            c.iter()
+                                .filter_map(|(k, v)| k.strip_prefix("user.").map(|k| (k, v)))
+                                .filter(|(k, _)| !k.starts_with("isb."))
+                                .map(|(k, v)| (k.to_string(), v.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let expires_at = cfg
+                        .get(crate::sandbox_life::KEY_EXPIRES_AT)
+                        .and_then(Value::as_str)
+                        .and_then(|v| v.trim().parse::<u64>().ok());
                     json!({
                         "name": i["name"],
                         "project": project,
@@ -875,6 +890,8 @@ fn inventory(d: &super::Daemon) -> Result<Value> {
                         "stack": stack,
                         "owner": owner,
                         "managed": !stack.is_null() || !owner.is_null(),
+                        "labels": labels,
+                        "expires_at": expires_at,
                     })
                 })
                 .collect()

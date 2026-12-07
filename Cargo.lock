@@ -1329,7 +1329,7 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "isb"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "age",
  "clap",
@@ -1352,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "isb-apps"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "age",
  "base64 0.23.1",
@@ -1376,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "isb-core"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "age",
  "base64 0.23.1",
@@ -1403,7 +1403,7 @@ dependencies = [
 
 [[package]]
 name = "isb-daemon"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "age",
  "httparse",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "isb-egress"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "base64 0.23.1",
  "httparse",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "isb-server"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "argon2",
  "base64 0.23.1",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "isb-tui"
-version = "4.9.3"
+version = "4.9.4"
 dependencies = [
  "isb-core",
  "libc",
@@ -1856,9 +1856,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs1"

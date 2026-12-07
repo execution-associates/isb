@@ -379,7 +379,7 @@ and superadmin tokens and superadmin identities are made on the host only.
 
 | Tool | Does |
 |---|---|
-| `host_inventory` | Every incus project and instance on the host, isb's or not: project, org, type, status, addresses, isb's stack and owner labels. |
+| `host_inventory` | Every incus project and instance on the host, isb's or not: project, org, type, status, addresses, isb's stack and owner labels, the instance's own labels and its expiry. |
 | `host_monitor` | Live resource use of this host, as `top` or `bottom` show it: CPU overall and per core, load, uptime, memory and swap, each storage pool, disk I/O, every interface (not loopback, veth or tap) with its addresses and rates, the last `range` seconds (60 to 3600, default 300) of CPU, memory and network, and every instance's CPU, memory, network and disk rates. |
 | `host_policy` | How the daemon serves: listen addresses, Access, the remote tool policy, what remote specs may ask for, and each superadmin source with its allow list and token count. |
 | `superadmin_token_list` | Superadmin tokens' metadata, never the token. |

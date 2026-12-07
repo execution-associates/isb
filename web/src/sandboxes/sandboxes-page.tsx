@@ -1,7 +1,8 @@
 // /orgs/:org/sandboxes: the org's short-lived machines (sandbox_list
 // kind=sandbox), with who made each, its age, when it expires, and its
 // resources. Members extend, open a shell and delete; org admins set the
-// defaults for new ones (sandbox_settings).
+// defaults for new ones (sandbox_settings). On the default org's page a
+// superadmin also sees the plain sandboxes, which are in no org.
 import { useQueryClient } from "@tanstack/react-query";
 import { Box, Clock, Loader2, MoreHorizontal, Settings2, SquareTerminal, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -22,6 +23,7 @@ import { cn } from "@/lib/utils";
 import { useOrgPage } from "@/pages/org-common";
 import { RowsSkeleton } from "@/pages/org-ui";
 import { type Sandbox, type SandboxSettings, sbCall, sbKeys, useSandboxes, useSandboxSettings } from "./api";
+import { PlainSandboxes } from "./plain-sandboxes";
 import { SandboxDefaultsDialog } from "./sandbox-defaults";
 import { expiresIn, expiringSoon, human, idleLabel, statusTone } from "./util";
 
@@ -34,6 +36,11 @@ export function SandboxesPage() {
     <>
       <PageHeader title="Sandboxes" description={`Short-lived machines in ${org} for builds, tests and experiments.`} />
       <SandboxList org={org} writer={canWrite(me, org)} admin={canManage(me, org)} />
+      {org === "default" && me.superadmin && (
+        <div className="mt-6">
+          <PlainSandboxes />
+        </div>
+      )}
     </>
   );
 }

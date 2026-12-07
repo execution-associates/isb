@@ -1,5 +1,6 @@
 // Pure helpers for the sandbox pages, tested as text.
 import type { Tone } from "@/lib/status";
+import type { HostInstance } from "@/pages/host";
 
 /** `90061` -> `1d 1h`: the two largest units, as the daemon writes them. */
 export function human(secs: number): string {
@@ -53,4 +54,17 @@ export function statusTone(status: string | undefined): Tone {
 export function sandboxTerminalUrl(loc: { protocol: string; host: string }, org: string, name: string, cols: number, rows: number): string {
   const q = new URLSearchParams({ instance: name, cols: String(cols), rows: String(rows) });
   return `${loc.protocol === "https:" ? "wss" : "ws"}://${loc.host}/orgs/${encodeURIComponent(org)}/api/v1/terminal?${q}`;
+}
+
+/** incus' own project, where sandboxes made without an org live. */
+const PLAIN_PROJECT = "default";
+
+/** The plain sandboxes in an inventory, running first, matching every word of `q`. */
+export function plainSandboxes(all: HostInstance[], q: string): HostInstance[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const labelText = (i: HostInstance) => Object.entries(i.labels ?? {}).map(([k, v]) => `${k}=${v}`);
+  return all
+    .filter((i) => i.project === PLAIN_PROJECT && !i.stack)
+    .filter((i) => words.every((w) => [i.name, i.owner, i.image, i.status, ...i.addresses, ...labelText(i)].some((f) => f?.toLowerCase().includes(w))))
+    .toSorted((a, b) => Number(b.status === "Running") - Number(a.status === "Running") || a.name.localeCompare(b.name));
 }
