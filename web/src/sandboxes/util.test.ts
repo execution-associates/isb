@@ -1,5 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { expiresIn, expiringSoon, human, idleLabel, sandboxTerminalUrl, statusTone } from "./util";
+import type { HostInstance } from "@/pages/host";
+import { expiresIn, expiringSoon, human, idleLabel, plainSandboxes, sandboxTerminalUrl, statusTone } from "./util";
+
+const inst = (name: string, project: string, extra: Partial<HostInstance> = {}): HostInstance => ({
+  name,
+  project,
+  org: null,
+  type: "container",
+  status: "Running",
+  created_at: "",
+  image: null,
+  addresses: [],
+  stack: null,
+  owner: null,
+  managed: false,
+  ...extra,
+});
 
 describe("sandbox helpers", () => {
   it("formats durations as the daemon does", () => {
@@ -34,5 +50,18 @@ describe("sandbox helpers", () => {
     expect(sandboxTerminalUrl({ protocol: "http:", host: "localhost:5173" }, "my org", "try-1", 100, 30)).toBe(
       "ws://localhost:5173/orgs/my%20org/api/v1/terminal?instance=try-1&cols=100&rows=30",
     );
+  });
+
+  it("lists plain sandboxes: incus' default project, no stack replicas, running first, filtered by label", () => {
+    const all = [
+      inst("zz", "default", { status: "Stopped" }),
+      inst("bench", "default", { labels: { owner: "yup-bakeoff" } }),
+      inst("app-1", "default", { stack: "app" }),
+      inst("org-box", "isb-default"),
+      inst("aa", "default"),
+    ];
+    expect(plainSandboxes(all, "").map((i) => i.name)).toEqual(["aa", "bench", "zz"]);
+    expect(plainSandboxes(all, "owner=yup").map((i) => i.name)).toEqual(["bench"]);
+    expect(plainSandboxes(all, "stopped").map((i) => i.name)).toEqual(["zz"]);
   });
 });

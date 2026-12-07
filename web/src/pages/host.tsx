@@ -38,6 +38,10 @@ export interface HostInstance {
   stack: string | null;
   owner: string | null;
   managed: boolean;
+  /** The instance's own labels (user.*, without isb.*). */
+  labels?: Record<string, string>;
+  /** Unix seconds, when isb gave it an expiry. */
+  expires_at?: number | null;
 }
 
 export interface HostPolicy {

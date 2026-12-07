@@ -140,7 +140,7 @@ gets, platform admins included:
 
 | Host tool | Does |
 |---|---|
-| `host_inventory` | every incus project and instance on the host, isb's or not: project, org, type, status, addresses, isb's stack and owner labels |
+| `host_inventory` | every incus project and instance on the host, isb's or not: project, org, type, status, addresses, isb's stack and owner labels, the instance's own labels and its expiry |
 | `host_monitor` | live resource use of this host (CPU per core, load, memory and swap, pools, disk I/O, interfaces with addresses and rates, the last hour) and each instance's rates; the web UI's **Monitor** page |
 | `host_policy` | how the daemon serves: listen addresses, Access, the remote tool policy, what remote specs may ask for, and each superadmin source with its allow list and token count |
 | `superadmin_token_list`, `superadmin_token_revoke` | superadmin tokens' metadata, and revoking one by id |

@@ -7301,7 +7301,7 @@
     },
     "/api/v1/tools/host_inventory": {
       "post": {
-        "description": "Every incus project and instance on the host, isb's or not: projects with the org each one is (if any); instances with project, type, status, addresses, and isb's labels (stack, owner). Superadmins only.",
+        "description": "Every incus project and instance on the host, isb's or not: projects with the org each one is (if any); instances with project, type, status, addresses, isb's labels (stack, owner), the instance's own labels (user.*, without isb.*) and its expiry (unix seconds, if isb gave it one). Superadmins only.",
         "operationId": "host_inventory",
         "requestBody": {
           "content": {

@@ -1903,7 +1903,7 @@ export interface paths {
         put?: never;
         /**
          * Host inventory
-         * @description Every incus project and instance on the host, isb's or not: projects with the org each one is (if any); instances with project, type, status, addresses, and isb's labels (stack, owner). Superadmins only.
+         * @description Every incus project and instance on the host, isb's or not: projects with the org each one is (if any); instances with project, type, status, addresses, isb's labels (stack, owner), the instance's own labels (user.*, without isb.*) and its expiry (unix seconds, if isb gave it one). Superadmins only.
          */
         post: operations["host_inventory"];
         delete?: never;
