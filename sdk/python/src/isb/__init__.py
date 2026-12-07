@@ -62,7 +62,7 @@ from ._types import (
 from ._util import Duration
 from .volumes import Volumes
 
-__version__ = "4.9.3"
+__version__ = "4.9.4"
 
 __all__ = [
     "PROTOCOL",
