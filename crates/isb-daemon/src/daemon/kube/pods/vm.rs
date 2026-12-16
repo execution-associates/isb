@@ -187,6 +187,7 @@ impl Pod {
         spec.labels.clone_from(&s.labels);
         for disk in layout.disks {
             spec = Mount {
+                fs_group: None,
                 name: disk.clone(),
                 path: format!("/mnt/isb/{disk}"),
                 read_only: false,
