@@ -1,1 +1,4 @@
 target/
+
+# Per-worktree task tracker, never committed
+/TASKS.md
