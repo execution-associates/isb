@@ -147,7 +147,9 @@ Exec and file copies reuse `instance_exec`, `instance_file_read` and
 - `user.isb.k8s.namespace`, `user.isb.k8s.name`, `user.isb.k8s.uid`
 - `user.isb.pod.owner=<caller identity>`
 
-**Ownership.** Only the identity in `user.isb.pod.owner`, or an org admin,
+**Ownership.** For an API token the caller identity is `token:<id>`, using the
+stable token ID so two tokens issued to one user are distinct. Only the
+identity in `user.isb.pod.owner`, or an org admin,
 may apply to or delete a pod. The reaper, idle timeout and stack
 controller never touch `kind=pod`.
 

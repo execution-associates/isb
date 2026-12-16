@@ -17,7 +17,7 @@ fn nginx_pod() {
     let base = Client::new();
     let client = isb::org::client(&base, &org);
     let mut registry = Registry::new();
-    isb::daemon::pods::register(&mut registry, base).unwrap();
+    isb::daemon::pods::register(&mut registry, base, None).unwrap();
     let call = |tool: &str, mut args: Value| {
         args["org"] = json!(org);
         let t = registry.tools().iter().find(|t| t.name == tool).unwrap();

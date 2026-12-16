@@ -205,7 +205,13 @@ fn instance_file_write(d: &Daemon, a: Value, c: &Caller) -> Result<Value> {
 
 /// Create the directories above `path` that are missing (those that exist
 /// keep their owner and mode).
-fn make_parents(oc: &Client, instance: &str, path: &str, uid: u32, gid: u32) -> Result<()> {
+pub(super) fn make_parents(
+    oc: &Client,
+    instance: &str,
+    path: &str,
+    uid: u32,
+    gid: u32,
+) -> Result<()> {
     let mut dirs: Vec<String> = Vec::new();
     let mut cur = path
         .rsplit_once('/')

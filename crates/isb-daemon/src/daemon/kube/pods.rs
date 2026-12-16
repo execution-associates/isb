@@ -2,6 +2,7 @@
 //! instance so a daemon restart needs no adoption pass.
 
 use super::*;
+use crate::audit::{AuditLog, Visibility};
 use crate::client::encode_segment;
 use crate::lock::NameLock;
 use crate::spec::{Healthcheck, RestartMode};
@@ -219,7 +220,13 @@ impl Spec {
     }
 }
 
-fn apply(base: &Client, org: &OrgId, c: &Caller, a: Apply) -> Result<Value> {
+fn apply(
+    base: &Client,
+    audit: Option<&AuditLog>,
+    org: &OrgId,
+    c: &Caller,
+    a: Apply,
+) -> Result<Value> {
     let client = crate::org::client(base, org);
     let instance = instance_name(&a.namespace, &a.name)?;
     if a.uid.is_empty() {
@@ -296,7 +303,7 @@ fn apply(base: &Client, org: &OrgId, c: &Caller, a: Apply) -> Result<Value> {
     } else {
         create(&client, desired, uploads)?;
     }
-    Ok(json!({"pods": [status(&client, &client.get(&path(&instance))?)?]}))
+    Ok(json!({"pods": [status(&client, audit, org, &client.get(&path(&instance))?)?]}))
 }
 
 fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> Result<()> {
@@ -325,7 +332,29 @@ fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> 
     Ok(())
 }
 
-fn status(client: &Client, raw: &Value) -> Result<Value> {
+// A replacement reuses the name. Count starts only since this instance was created.
+fn restarts(audit: Option<&AuditLog>, org: &OrgId, i: &SandboxInfo) -> Result<usize> {
+    let Some(audit) = audit else { return Ok(0) };
+    let q = crate::history::HistoryQuery {
+        org: Some(org.to_string()),
+        object: Some(i.name.clone()),
+        exact: true,
+        kind: Some("instance-started".into()),
+        source: Some("incus".into()),
+        since: crate::history::rfc3339_ms(&i.created_at),
+        ..Default::default()
+    };
+    let rows = audit.history_list(
+        &q,
+        &Visibility::Orgs(vec![org.to_string()]),
+        None,
+        None,
+        1000,
+    )?;
+    Ok(rows.len().saturating_sub(1))
+}
+
+fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -> Result<Value> {
     let i = SandboxInfo::from_api(raw);
     let config = &i.config;
     let running = i.status.eq_ignore_ascii_case("running");
@@ -341,8 +370,12 @@ fn status(client: &Client, raw: &Value) -> Result<Value> {
     let mut ready = running;
     let mut message = String::new();
     let mut ip = None;
+    let mut started = raw["last_used_at"].as_str();
+    let state;
     if running {
-        ip = crate::stack::controller::instance_state(client, &i.name)?.1;
+        state = client.get(&format!("{}/state", path(&i.name)))?;
+        ip = crate::metrics::first_ip(&state);
+        started = state["started_at"].as_str().or(started);
         let check: Option<Healthcheck> =
             serde_json::from_str(config.get(CHECK).map_or("null", String::as_str))
                 .map_err(|e| Error::invalid(format!("read {} healthcheck: {e}", i.name)))?;
@@ -364,8 +397,8 @@ fn status(client: &Client, raw: &Value) -> Result<Value> {
     Ok(json!({
         "name": config.get(NAME), "namespace": config.get(NS), "uid": config.get(UID),
         "instance": i.name, "phase": phase, "ready": ready, "ip": ip,
-        "started_at": raw["last_used_at"].as_str().and_then(crate::history::rfc3339_ms).unwrap_or(0).max(0) / 1000,
-        "restarts": raw["restarts"].as_u64().unwrap_or(0),
+        "started_at": started.and_then(crate::history::rfc3339_ms).unwrap_or(0).max(0) / 1000,
+        "restarts": restarts(audit, org, &i)?,
         "exit_code": code.unwrap_or(if phase == "Failed" { 1 } else { 0 }), "message": message
     }))
 }
@@ -463,7 +496,13 @@ fn logs(client: &Client, a: Logs) -> Result<Value> {
     Ok(json!({"lines": lines[&instance].lines().collect::<Vec<_>>()}))
 }
 
-fn call(base: &Client, tool: &str, mut a: Value, c: &Caller) -> Result<Value> {
+fn call(
+    base: &Client,
+    audit: Option<&AuditLog>,
+    tool: &str,
+    mut a: Value,
+    c: &Caller,
+) -> Result<Value> {
     let org = arg_org(&a)?;
     crate::org::check_exists(base, &org)?;
     if let Some(map) = a.as_object_mut() {
@@ -480,7 +519,7 @@ fn call(base: &Client, tool: &str, mut a: Value, c: &Caller) -> Result<Value> {
                         || v.as_object().is_some_and(serde_json::Map::is_empty))
                 });
             }
-            apply(base, &org, c, args(a)?)
+            apply(base, audit, &org, c, args(a)?)
         }
         "pod_delete" => delete(&client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
@@ -488,7 +527,7 @@ fn call(base: &Client, tool: &str, mut a: Value, c: &Caller) -> Result<Value> {
             let a: Filter = args(a)?;
             let pods = find(&client, a.name.as_deref(), a.namespace.as_deref())?
                 .iter()
-                .map(|v| status(&client, v))
+                .map(|v| status(&client, audit, &org, v))
                 .collect::<Result<Vec<_>>>()?;
             Ok(json!({"pods": pods}))
         }
@@ -497,7 +536,7 @@ fn call(base: &Client, tool: &str, mut a: Value, c: &Caller) -> Result<Value> {
 }
 
 /// Register just the pod tools, also used with an isolated test org.
-pub fn register(r: &mut Registry, base: Client) -> Result<()> {
+pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) -> Result<()> {
     let string = json!({"type":"string"});
     let argv = json!({"type":"array", "items":string});
     let map = json!({"type":"object", "additionalProperties":string});
@@ -541,7 +580,8 @@ pub fn register(r: &mut Registry, base: Client) -> Result<()> {
         ),
     ] {
         let client = base.clone();
-        r.register(Tool::new(name, description, schema, move |a,c| call(&client, name, a, c))
+        let audit = audit.clone();
+        r.register(Tool::new(name, description, schema, move |a,c| call(&client, audit.as_deref(), name, a, c))
             .annotations(json!({"readOnlyHint": READS.contains(&name), "destructiveHint": name == "pod_delete", "openWorldHint": false})))?;
     }
     Ok(())

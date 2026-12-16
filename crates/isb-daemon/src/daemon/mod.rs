@@ -38,6 +38,7 @@ mod egress;
 mod guide;
 mod host_monitor;
 mod kube;
+pub use kube::pods;
 mod monitors;
 mod notify;
 pub mod org_api;
@@ -824,6 +825,7 @@ fn sandbox_create(d: &Daemon, a: Value, c: &Caller) -> Result<Value> {
         .name
         .clone()
         .ok_or_else(|| Error::invalid("spec needs container_name"))?;
+    let _pod_lock = pods::sandbox_guard(&d.oc(&a.org)?, &name)?;
     egress::check_secrets(&d.secrets, &org, &spec)?;
     let base = if c.is_local() {
         std::env::current_dir()?

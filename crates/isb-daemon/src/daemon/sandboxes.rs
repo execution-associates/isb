@@ -218,6 +218,7 @@ impl Sandboxes {
     fn stop_idle_isbx(&self, ctl: &crate::stack::Controller) {
         for i in ctl.snapshot().instances.values() {
             if !i.labels.contains_key(crate::x::LABEL_KIND)
+                || life::kind_of(&i.labels) == "pod"
                 || !i.status.eq_ignore_ascii_case("running")
                 || OrgId::from_incus_project(&i.project).is_some()
             {

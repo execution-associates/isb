@@ -212,7 +212,7 @@ in an org, or a plain sandbox in incus' `default` project.
   creates a sandbox. One made before isb had expiries, or by hand, has no
   `user.isb.expires_at`, is never reaped, and an `isb up` does not give it
   one until its file says `expires:`.
-- Stack replicas and builds never expire: their controller owns them.
+- Stack replicas, builds and pods never expire. Their controllers own them.
   Neither do the sandboxes `isbx` keeps, nor ones made through the Rust API
   without an `expires` ([isb from code](../guides/sdk.md)).
 - Nothing is reaped while `isb serve` is not running; the reaper takes what
