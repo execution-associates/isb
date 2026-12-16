@@ -106,6 +106,7 @@ whole CPUs and decimal bytes respectively.
   - `image`: an isb image reference, such as `docker:nginx:1.27`
   - `entrypoint`, `command`: argv lists
   - `env`: a map
+  - `dns_search`: optional ordered list of DNS suffixes for the pod resolver
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
   - `files`: `[{path, mode, content_b64}]`, written before start
@@ -115,6 +116,11 @@ whole CPUs and decimal bytes respectively.
   `user` or `working_dir` replaces the instance (same name, new
   instance). A changed `files` rewrites them in place.
 - Response: `pod_status` for this pod.
+
+**`pod_dns_set`** (member). `{owner?, records}` replaces the caller’s entire
+set of `cluster.local` records. `records` maps each FQDN to an array of IP
+addresses. An empty map clears the set. `owner` defaults to the pod caller
+identity. Only org admins may specify another identity. Returns `{owner}`.
 
 **`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends
 SIGTERM, waits up to `grace_seconds` (default 30), then deletes the instance. Deleting a missing pod is
