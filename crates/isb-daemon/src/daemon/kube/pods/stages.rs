@@ -165,6 +165,11 @@ pub(super) fn delete(
     };
     let _guard = lock(client, &instance_name(&ns, &name)?)?;
     let rows = group(client, org, c, &ns, &name)?;
+    if let Some(uid) = a.uid
+        && rows.iter().any(|row| row["config"][UID] != uid)
+    {
+        return Ok(json!({"ok":true}));
+    }
     remove_group(workers, client, &rows, a.grace_seconds.unwrap_or(30))?;
     Ok(json!({"ok":true}))
 }
@@ -236,6 +241,7 @@ fn ensure_disks(client: &Client, pool: &str, disks: &BTreeSet<String>) -> Result
 fn preflight(client: &Client, a: &Apply, instance: &str, disks: &BTreeSet<String>) -> Result<()> {
     let host = sandbox::host_facts(client)?;
     for spec in std::iter::once(&a.spec).chain(a.spec.init_containers.iter().map(|i| &i.spec)) {
+        hostname::identity(spec, &a.name, &a.namespace)?;
         let sandbox = spec.sandbox(instance)?;
         let desired = plan::resolve(&sandbox, &Default::default(), &host, Path::new("/"))?;
         if !desired.image.is_oci() {

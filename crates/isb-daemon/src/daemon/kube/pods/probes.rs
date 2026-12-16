@@ -213,7 +213,11 @@ impl Target {
             .and_then(|nic| nic.get("ipv4.address"))
             .and_then(|s| s.parse().ok());
         let mut exec = crate::ExecOptions::default();
-        if let Some(uid) = i.config.get("oci.uid") {
+        if let Some(uid) = i
+            .config
+            .get(super::hostname::APP_UID)
+            .or_else(|| i.config.get("oci.uid"))
+        {
             let gid = i.config.get("oci.gid").map_or("0", String::as_str);
             exec = exec.user(format!("{uid}:{gid}"));
         }

@@ -9,10 +9,12 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	corelisters "k8s.io/client-go/listers/core/v1"
 	"k8s.io/client-go/tools/record"
 )
 
 type provider struct {
+	pods     corelisters.PodLister
 	metrics  nodeMetrics
 	services services
 	client
@@ -26,9 +28,16 @@ type provider struct {
 }
 
 func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
-	copy := pod.DeepCopy()
 	key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
 	defer p.volumes.lock(key)()
+	return p.createLocked(ctx, key, pod)
+}
+
+func (p *provider) createLocked(ctx context.Context, key types.NamespacedName, pod *v1.Pod) error {
+	if p.replacement(pod) != nil {
+		return nil
+	}
+	copy := pod.DeepCopy()
 	// Expose Pending during a cold pull but keep the spec out of GetPod
 	// until apply succeeds, so a failed apply is retried.
 	p.creating.Store(key, copy)
@@ -54,7 +63,7 @@ func (p *provider) UpdatePod(ctx context.Context, pod *v1.Pod) error { return p.
 
 func (p *provider) GetPod(_ context.Context, ns, name string) (*v1.Pod, error) {
 	snapshot, ok := p.applied.Load(types.NamespacedName{Namespace: ns, Name: name})
-	if !ok {
+	if !ok || p.replacement(snapshot.(*v1.Pod)) != nil {
 		return nil, errdefs.NotFoundf("pod %s/%s not found", ns, name)
 	}
 	return snapshot.(*v1.Pod).DeepCopy(), nil
@@ -86,7 +95,7 @@ func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 		return nil
 	}
 	p.volumes.active.Delete(key)
-	// Delete and logs have no namespace field. Use the exact instance name
+	// Use the exact instance name
 	// returned for this UID, including any truncation and hash applied by isb.
 	row, err := p.lookup(ctx, pod)
 	if err != nil && !errdefs.IsNotFound(err) {
@@ -100,7 +109,7 @@ func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 		if pod.DeletionGracePeriodSeconds != nil {
 			grace = *pod.DeletionGracePeriodSeconds
 		}
-		if err = p.call(ctx, "pod_delete", map[string]any{"name": row.Instance, "grace_seconds": grace}, nil); err != nil {
+		if err = p.call(ctx, "pod_delete", map[string]any{"name": row.Instance, "uid": pod.UID, "grace_seconds": grace}, nil); err != nil {
 			return err
 		}
 	}

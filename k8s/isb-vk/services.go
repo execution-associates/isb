@@ -119,7 +119,7 @@ func snapshot(services, slicesIn []any) *serviceSnapshot {
 		if svc.Spec.ClusterIP == v1.ClusterIPNone {
 			for _, es := range byService[key] {
 				for _, ep := range es.Endpoints {
-					if ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
+					if !svc.Spec.PublishNotReadyAddresses && ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
 						continue
 					}
 					v.records[fqdn] = append(v.records[fqdn], ep.Addresses...)

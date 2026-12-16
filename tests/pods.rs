@@ -8,6 +8,9 @@ use isb::{Client, Sandbox};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+// Both DNS tests publish a complete snapshot under the same owner.
+static DNS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn nginx_pod() {
     if !common::enabled() {
@@ -115,6 +118,7 @@ fn nginx_pod() {
 
 #[test]
 fn pod_service_dns() {
+    let _dns = DNS_LOCK.lock().unwrap();
     if !common::enabled() {
         return;
     }
@@ -437,5 +441,134 @@ fn pod_metrics_busy_and_idle() {
             "pod_delete",
             json!({"namespace":"metrics", "name":name, "grace_seconds":0}),
         );
+    }
+}
+
+#[test]
+fn stateful_pod_identity() {
+    let _dns = DNS_LOCK.lock().unwrap();
+    if !common::enabled() {
+        return;
+    }
+    let org = common::create_test_org(false);
+    let base = Client::new();
+    let (client, pool) = isb::volume_backup::org_pool(&base, &org).unwrap();
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, base, None).unwrap();
+    let call = |tool: &str, mut args: Value| {
+        args["org"] = json!(org);
+        let t = registry.tools().iter().find(|t| t.name == tool).unwrap();
+        (t.handler)(args, &Caller::Local { uid: None }).unwrap_or_else(|e| panic!("{tool}: {e}"))
+    };
+    let disk = "pvc-data-web-0";
+    let config = [
+        ("size".into(), "67108864".into()),
+        ("initial.mode".into(), "0777".into()),
+    ]
+    .into();
+    assert!(isb::volume::ensure(&client, &pool, disk, &config).unwrap());
+    call(
+        "pod_apply",
+        json!({"namespace":"demo","name":"peer","uid":"peer","spec":{
+        "image":"docker:nginx:1.27","dns_search":["demo.svc.cluster.local","svc.cluster.local","cluster.local"]}}),
+    );
+    let peer = Sandbox::get(&client, "pod-demo-peer").unwrap();
+    let apply = |uid: &str| {
+        let action = if uid == "one" { "one" } else { "read" };
+        call(
+            "pod_apply",
+            json!({"namespace":"demo","name":"web-0","uid":uid,"spec":{
+            "image":"docker:busybox:1.37","hostname":"web-0","subdomain":"web","prefer_cached":true,
+            "command":["sh","-c","id -u >/tmp/user; test \"$1\" != one || echo saved >/data/value; exec sleep 600","sh",action],"user":"1000",
+            "readiness":{"exec":["sh","-c","test $(id -u) = 1000 && test -f /tmp/ready"],"period_seconds":1},
+            "volumes":[{"name":disk,"path":"/data"}]}}),
+        );
+        let sb = Sandbox::get(&client, "pod-demo-web-0").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let ip = unready_ip(&call, uid, deadline);
+        let fqdn = "web-0.web.demo.svc.cluster.local";
+        assert_eq!(sb.exec(["hostname"]).unwrap().stdout_text(), "web-0\n");
+        assert_eq!(
+            sb.exec(["cat", "/tmp/user"]).unwrap().stdout_text(),
+            "1000\n"
+        );
+        assert!(
+            sb.exec(["cat", "/etc/hosts"])
+                .unwrap()
+                .stdout_text()
+                .contains(&format!("{ip} {fqdn} web-0"))
+        );
+        call(
+            "pod_dns_set",
+            json!({"records":{(fqdn):[ip],"web.demo.svc.cluster.local":[ip]}}),
+        );
+        assert_peer_dns(&peer, fqdn, &ip, deadline);
+        assert!(sb.exec(["touch", "/tmp/ready"]).unwrap().success());
+        while call("pod_status", json!({"namespace":"demo","name":"web-0"}))["pods"][0]["ready"]
+            != true
+        {
+            assert!(Instant::now() < deadline, "web-0 did not become Ready");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        sb
+    };
+    let delete = |uid: &str| {
+        call(
+            "pod_delete",
+            json!({"name":"pod-demo-web-0","uid":uid,"grace_seconds":2}),
+        )
+    };
+    assert!(
+        apply("one")
+            .exec(["test", "-f", "/data/value"])
+            .unwrap()
+            .success()
+    );
+    delete("one");
+    call("pod_dns_set", json!({"records":{}}));
+    for uid in ["two", "three"] {
+        // Also exercise a direct UID replacement and a delayed delete.
+        let web = apply(uid);
+        delete("one");
+        assert_eq!(
+            web.exec(["cat", "/data/value"]).unwrap().stdout_text(),
+            "saved\n"
+        );
+    }
+    delete("three");
+    call("pod_dns_set", json!({"records":{}}));
+    call("pod_delete", json!({"namespace":"demo","name":"peer"}));
+    isb::volume::remove(&client, &pool, disk).unwrap();
+}
+
+fn assert_peer_dns(peer: &Sandbox, fqdn: &str, ip: &str, deadline: Instant) {
+    for name in [fqdn, "web-0.web"] {
+        while peer
+            .exec(["getent", "ahostsv4", name])
+            .unwrap()
+            .stdout_text()
+            .split_whitespace()
+            .next()
+            != Some(ip)
+        {
+            assert!(Instant::now() < deadline, "{name} not pointing to {ip}");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+}
+
+fn unready_ip(call: &impl Fn(&str, Value) -> Value, uid: &str, deadline: Instant) -> String {
+    loop {
+        let row = &call("pod_status", json!({"namespace":"demo","name":"web-0"}))["pods"][0];
+        assert_eq!(row["uid"], uid);
+        assert_eq!(row["ready"], false);
+        if let Some(ip) = row["ip"].as_str().filter(|s| !s.is_empty()) {
+            return ip.to_owned();
+        }
+        if Instant::now() >= deadline || row["message"] == "Stopped" {
+            let logs = call("pod_logs", json!({"name":"pod-demo-web-0","tail":10}));
+            panic!("{row} {logs}");
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }

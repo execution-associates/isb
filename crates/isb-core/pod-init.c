@@ -3,14 +3,43 @@
 // daemon restart. A single fixed-size pwrite publishes each transition.
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t child, stopping;
+
+// Incus names the UTS namespace after the instance. Set the short
+// hostname before the app starts, then drop to its configured uid.
+static int identity(const char *fqdn, const char *user) {
+    char host[64];
+    size_t len = strcspn(fqdn, ".");
+    if (!len || len >= sizeof host)
+        return -1;
+    memcpy(host, fqdn, len);
+    host[len] = '\0';
+    if (sethostname(host, len) || setenv("HOSTNAME", host, 1)) {
+        perror("pod-init: set hostname");
+        return -1;
+    }
+    // Incus mounts its own hosts file at startup. Overlay the pod file
+    // within the guest mount namespace so the Incus copy stays intact.
+    if (mount("/etc/isb/pod-hosts", "/etc/hosts", NULL, MS_BIND, NULL)) {
+        perror("pod-init: mount hosts");
+        return -1;
+    }
+    char *end;
+    unsigned long uid = strtoul(user, &end, 10);
+    if (!*user || *end || uid >= UINT_MAX)
+        return -1;
+    return setuid((uid_t)uid);
+}
 
 static void forward(int sig) {
     int saved = errno;
@@ -31,6 +60,14 @@ static void record(int fd, unsigned restarts, int code) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 6 && !strcmp(argv[1], "--hostname")) {
+        if (identity(argv[2], argv[3])) {
+            perror("pod-init: guest identity");
+            return 125;
+        }
+        argv += 3;
+        argc -= 3;
+    }
     if (argc < 3)
         return 125;
     int fd = open("/etc/isb/pod-status", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
