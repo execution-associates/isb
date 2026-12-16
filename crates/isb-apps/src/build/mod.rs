@@ -203,10 +203,11 @@ pub fn run_with(
         if vm { "VM" } else { "container" }
     ));
     let image = ensure_builder_image(base, vm, deadline, log)?;
-    let pool = crate::sandbox::host_facts(&oc)?.pick_pool(None)?;
-    let cache = ensure_cache(
+    let host = crate::sandbox::host_facts(&oc)?;
+    let pool = host.pick_pool(None)?;
+    let (cache, cache_pool) = ensure_cache(
         &oc,
-        &pool,
+        &host,
         req.cache.as_deref().unwrap_or(&req.app),
         vm,
         &opts.cache_size,
@@ -222,7 +223,15 @@ pub fn run_with(
     };
     log(&format!("creating build sandbox {name}"));
     create_sandbox(
-        &oc, &name, &image, vm, &pool, &cache, opts, &req.app, deadline,
+        &oc,
+        &name,
+        &image,
+        vm,
+        (&pool, &cache_pool),
+        &cache,
+        opts,
+        &req.app,
+        deadline,
     )?;
     let sb = Sandbox::get(&oc, &name)?;
     ready::exec(&sb, deadline)?;
@@ -445,13 +454,15 @@ pub fn cache_volume(key: &str, vm: bool) -> String {
 /// snapshots cannot live on a shared filesystem.
 fn ensure_cache(
     oc: &Client,
-    pool: &str,
+    host: &crate::plan::HostFacts,
     app: &str,
     vm: bool,
     size: &str,
     log: &mut dyn FnMut(&str),
-) -> Result<String> {
+) -> Result<(String, String)> {
     let name = cache_volume(app, vm);
+    // An existing cache is used on the pool it is on.
+    let pool = &crate::volume::pool_for(oc, host, &name, None)?;
     let path = format!(
         "/1.0/storage-pools/{}/volumes/custom/{}",
         encode_segment(pool),
@@ -478,7 +489,7 @@ fn ensure_cache(
             Err(e) => return Err(e),
         }
     }
-    Ok(name)
+    Ok((name, pool.clone()))
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -487,13 +498,13 @@ fn create_sandbox(
     name: &str,
     image: &str,
     vm: bool,
-    pool: &str,
+    (pool, cache_pool): (&str, &str),
     cache: &str,
     opts: &BuildOptions,
     app: &str,
     deadline: Instant,
 ) -> Result<()> {
-    let mut disk = json!({"type": "disk", "pool": pool, "source": cache});
+    let mut disk = json!({"type": "disk", "pool": cache_pool, "source": cache});
     let mut root = json!({"type": "disk", "path": "/", "pool": pool});
     // A VM gets a raw disk, which build.sh finds by this device name and formats
     // once, and a root with room for the source, export and BuildKit's scratch;

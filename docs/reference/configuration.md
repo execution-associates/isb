@@ -136,6 +136,7 @@ settings for it.
 | `--interval` | none | `5s` | how often each service is reconciled and health-checked |
 | `--start-concurrency` | `ISB_START_CONCURRENCY` | `4` | instance starts and creates the controller runs at once, across every stack and org |
 | `--start-io-pressure` | `ISB_START_IO_PRESSURE` | `40` | hold new starts while the host's io pressure (`full avg10` in `/proc/pressure/io`, percent) is at or above this, for at most 5 minutes each; `0` turns it off |
+| `--storage-pool` | `ISB_STORAGE_POOL` | none: `incus-zfs` if it exists, else `default`, else the first pool | the storage pool `auto` picks for new root disks and new named volumes: stack and app replicas, databases, builds, the registry and its system profile, org default profiles, `volume_create`. It must exist. A plain sandbox still prefers `isb-sandboxes`, and a named volume that already exists is used on the pool it is on, so changing it moves nothing ([`storage`](compose.md#storage)) |
 
 Starts are also spaced a second apart. Together they keep a host boot, or a
 daemon restart beside many stopped replicas, from starting everything in the

@@ -1374,20 +1374,20 @@ impl super::Apps {
             .map(|vm| crate::build::cache_volume(&cache_key(name, n, true), *vm))
             .collect();
         if !volumes.is_empty() || p.fork {
-            let pool = crate::sandbox::host_facts(&oc)?.pick_pool(None)?;
+            let pools = crate::sandbox::host_facts(&oc)?.pools;
             for v in volumes.iter().chain(caches.iter()) {
                 let started = Instant::now();
                 loop {
-                    match crate::volume::remove(&oc, &pool, v) {
+                    match crate::volume::remove_existing(&oc, &pools, v, None) {
                         Ok(()) => {
                             self.pevent(org, &p, "info", format!("volume {v} deleted"));
                             break;
                         }
                         Err(e) if e.is_not_found() => break,
-                        Err(e) if started.elapsed() > Duration::from_secs(180) => {
-                            return Err(Error::invalid(format!("volume {v}: {e}")));
+                        Err(e) if crate::volume::retry_delete(&e, started) => {
+                            std::thread::sleep(Duration::from_secs(2))
                         }
-                        Err(_) => std::thread::sleep(Duration::from_secs(2)),
+                        Err(e) => return Err(Error::invalid(format!("volume {v}: {e}"))),
                     }
                 }
             }

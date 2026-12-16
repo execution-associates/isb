@@ -32,7 +32,7 @@ mod owner;
 mod pool;
 pub use memory::memory_limit;
 pub use names::{device_name_for_path, validate_instance_name};
-pub use pool::SANDBOX_POOL;
+pub use pool::{SANDBOX_POOL, STORAGE_POOL_ENV, set_storage_pool, storage_pool};
 
 pub use boot::{
     BOOT_DELAY_CONTAINER, BOOT_DELAY_VM, KEY_DELAY, NoDelay, boot_config, delay_allowed,
@@ -49,6 +49,8 @@ pub struct HostFacts {
     pub pools: Vec<String>,
     /// The pool `auto` tries first ([`SANDBOX_POOL`] for a plain sandbox).
     pub prefer: Option<String>,
+    /// The pool `auto` picks next, when set (`ISB_STORAGE_POOL`, [`storage_pool`]).
+    pub storage_pool: Option<String>,
     /// Rewrite bind sources starting with `.0` to start with `.1` instead: the
     /// path incusd resolves can differ from the one this process sees (see
     /// [`HostFacts::detect_path_map`]).
@@ -138,6 +140,8 @@ pub struct EnsureVolume {
     pub config: Props,
     pub external: bool,
     pub keep: bool,
+    /// Its pool is `auto`: [`crate::sandbox::relocate_volumes`] may move it.
+    pub auto_pool: bool,
 }
 
 /// chown (and root-owned parents in the owner's home) and/or chmod a mount point.
@@ -708,7 +712,8 @@ pub fn resolve(
                 let n = &def
                     .and_then(|d| d.name.clone())
                     .unwrap_or_else(|| v.source.clone());
-                let vpool = match v.pool.as_deref().or(def.and_then(|d| d.pool.as_deref())) {
+                let named = v.pool.as_deref().or(def.and_then(|d| d.pool.as_deref()));
+                let vpool = match named {
                     Some(p) if p != "auto" => host.pick_pool(Some(p))?,
                     _ => pool.clone(),
                 };
@@ -728,6 +733,7 @@ pub fn resolve(
                     config,
                     external: v.external || def.is_some_and(|d| d.external),
                     keep: def.is_some_and(|d| d.keep),
+                    auto_pool: named.is_none_or(|p| p == "auto" || p.is_empty()),
                 };
                 if !volumes
                     .iter()

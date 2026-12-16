@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 use crate::org::OrgId;
 use crate::server::{Caller, Registry, Tool};
 use crate::volume_backup::restore::VolumeRestoreRequest;
-use crate::volume_backup::{SnapshotName, VolumeBackups, incus, model, org_pool};
+use crate::volume_backup::{SnapshotName, VolumeBackups, incus, model, org_pools};
 
 type Handler = fn(&VolumeBackups, Value, &Caller) -> Result<Value>;
 
@@ -354,9 +354,13 @@ fn register_restores(r: &mut Registry, v: &VolumeBackups) -> Result<()> {
 
 fn volume_list(v: &VolumeBackups, a: Value, _c: &Caller) -> Result<Value> {
     let org = org_of(&a)?;
-    let (oc, pool) = org_pool(v.backups().apps().client(), &org)?;
+    let (oc, pools) = org_pools(v.backups().apps().client(), &org)?;
+    let mut all = Vec::new();
+    for pool in &pools {
+        all.extend(crate::volume::list(&oc, pool)?);
+    }
     let mut out = Vec::new();
-    for vol in crate::volume::list(&oc, &pool)? {
+    for vol in all {
         if vol.config.contains_key(model::KEY_TEMPORARY) {
             continue;
         }
@@ -378,7 +382,7 @@ fn volume_get(v: &VolumeBackups, a: Value, _c: &Caller) -> Result<Value> {
     let org = org_of(&a)?;
     let name = name_of(&a)?;
     let info = v.info(&org, &name)?;
-    let (oc, _) = org_pool(v.backups().apps().client(), &org)?;
+    let oc = crate::org::client(v.backups().apps().client(), &org);
     let instances: Vec<Value> = incus::instances_using(&info)
         .into_iter()
         .map(|i| json!({"name": i, "running": incus::is_running(&oc, &i).unwrap_or(false)}))

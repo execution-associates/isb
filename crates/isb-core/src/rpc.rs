@@ -333,7 +333,12 @@ impl Server {
             "volume.get" => {
                 let a: VolumeParams = params(p)?;
                 let c = self.client(&a.project);
-                let pool = sandbox::host_facts(&c)?.pick_pool(a.pool.as_deref())?;
+                let pool = crate::volume::pool_for(
+                    &c,
+                    &sandbox::host_facts(&c)?,
+                    &a.name,
+                    a.pool.as_deref(),
+                )?;
                 crate::volume::get(&c, &pool, &a.name)?
                     .map(|v| json!(v))
                     .ok_or_else(|| Error::NotFound(format!("volume {} in pool {pool}", a.name)))
@@ -341,14 +346,24 @@ impl Server {
             "volume.create" => {
                 let a: VolumeParams = params(p)?;
                 let c = self.client(&a.project);
-                let pool = sandbox::host_facts(&c)?.pick_pool(a.pool.as_deref())?;
+                let pool = crate::volume::pool_for(
+                    &c,
+                    &sandbox::host_facts(&c)?,
+                    &a.name,
+                    a.pool.as_deref(),
+                )?;
                 let created = crate::volume::ensure(&c, &pool, &a.name, &a.config)?;
                 Ok(json!({"created": created, "pool": pool}))
             }
             "volume.remove" => {
                 let a: VolumeParams = params(p)?;
                 let c = self.client(&a.project);
-                let pool = sandbox::host_facts(&c)?.pick_pool(a.pool.as_deref())?;
+                let pool = crate::volume::pool_for(
+                    &c,
+                    &sandbox::host_facts(&c)?,
+                    &a.name,
+                    a.pool.as_deref(),
+                )?;
                 crate::volume::remove(&c, &pool, &a.name)?;
                 Ok(Value::Null)
             }
