@@ -1374,11 +1374,11 @@ impl super::Apps {
             .map(|vm| crate::build::cache_volume(&cache_key(name, n, true), *vm))
             .collect();
         if !volumes.is_empty() || p.fork {
-            let pool = crate::sandbox::host_facts(&oc)?.pick_pool(None)?;
+            let pools = crate::sandbox::host_facts(&oc)?.pools;
             for v in volumes.iter().chain(caches.iter()) {
                 let started = Instant::now();
                 loop {
-                    match crate::volume::remove(&oc, &pool, v) {
+                    match crate::volume::remove_existing(&oc, &pools, v, None) {
                         Ok(()) => {
                             self.pevent(org, &p, "info", format!("volume {v} deleted"));
                             break;

@@ -82,11 +82,21 @@ pub fn load_settings(state: &Path, org: &OrgId, volume: &str) -> VolumeSettings 
         .unwrap_or_default()
 }
 
-/// The org's pool for named volumes and a client in its project.
-pub fn org_pool(client: &Client, org: &OrgId) -> Result<(Client, String)> {
+/// A client in the org's project, and the pool of its named volume
+/// `volume`: the one it exists on, else where a new one goes
+/// ([`crate::volume::pool_for`]). Two pools holding it is an error.
+pub fn volume_pool(client: &Client, org: &OrgId, volume: &str) -> Result<(Client, String)> {
     let oc = crate::org::client(client, org);
-    let pool = crate::sandbox::host_facts(&oc)?.pick_pool(None)?;
+    let pool = crate::volume::pool_for(&oc, &crate::sandbox::host_facts(&oc)?, volume, None)?;
     Ok((oc, pool))
+}
+
+/// A client in the org's project, and every storage pool: where the org's
+/// volumes may be.
+pub fn org_pools(client: &Client, org: &OrgId) -> Result<(Client, Vec<String>)> {
+    let oc = crate::org::client(client, org);
+    let pools = crate::sandbox::host_facts(&oc)?.pools;
+    Ok((oc, pools))
 }
 
 /// What a restricted org project must allow for volume snapshots and
@@ -209,7 +219,7 @@ impl VolumeBackups {
     /// The volume as incus has it (it must exist in the org).
     pub fn info(&self, org: &OrgId, volume: &str) -> Result<crate::volume::VolumeInfo> {
         model::validate_volume_name(volume)?;
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, volume)?;
         incus::volume(&oc, &pool, volume)
     }
 
@@ -256,7 +266,7 @@ impl VolumeBackups {
     /// Snapshots, newest first.
     pub fn snapshots(&self, org: &OrgId, volume: &str) -> Result<Vec<incus::Snapshot>> {
         model::validate_volume_name(volume)?;
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, volume)?;
         let mut s = incus::snapshots(&oc, &pool, volume)?;
         s.reverse();
         Ok(s)
@@ -264,7 +274,7 @@ impl VolumeBackups {
 
     pub fn snapshot_delete(&self, org: &OrgId, volume: &str, snapshot: &str) -> Result<()> {
         model::validate_volume_name(volume)?;
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, volume)?;
         if !incus::snapshots(&oc, &pool, volume)?
             .iter()
             .any(|s| s.name == snapshot)
@@ -289,7 +299,7 @@ impl VolumeBackups {
     /// create` says.
     pub fn create(&self, org: &OrgId, volume: &str, size: Option<&str>) -> Result<bool> {
         model::validate_volume_name(volume)?;
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, volume)?;
         let config = size
             .map(|s| [("size".to_string(), s.to_string())].into())
             .unwrap_or_default();
@@ -339,7 +349,7 @@ impl VolumeBackups {
                 "a snapshot of {volume} is being taken; try again when it is done"
             )));
         };
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, volume)?;
         crate::volume::remove(&oc, &pool, volume)?;
         let _g = self.inner.edit.lock().unwrap();
         match std::fs::remove_dir_all(self.dir(org, volume)) {
@@ -438,7 +448,7 @@ impl VolumeBackups {
         log: &mut RunLog,
     ) -> Result<Value> {
         let settings = load_settings(&self.inner.state, org, volume);
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, volume)?;
         let st = model::stamp(now());
         let snap = match name {
             SnapshotName::Auto => format!("{}{st}", model::AUTO),

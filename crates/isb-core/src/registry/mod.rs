@@ -267,7 +267,16 @@ pub fn setup(
     }
     let s = sys(base);
     let facts = crate::sandbox::host_facts(&h)?;
-    let pool = facts.pick_pool(None)?;
+    // The registry's root disk comes from this profile and is fixed at
+    // creation (incus refuses to move it), so a pool the profile already
+    // names stays; a new one is picked only the first time.
+    let pool = match s
+        .get_opt("/1.0/profiles/default")?
+        .and_then(|p| p["devices"]["root"]["pool"].as_str().map(str::to_string))
+    {
+        Some(p) if facts.pools.contains(&p) => p,
+        _ => facts.pick_pool(None)?,
+    };
     // A root disk and nothing else: no NIC.
     s.mutate(
         "PUT",
@@ -280,20 +289,22 @@ pub fn setup(
         "set the system project's default profile",
         other,
     )?;
-    let vol_path = format!(
-        "/1.0/storage-pools/{}/volumes/custom/{VOLUME}",
-        encode_segment(&pool)
-    );
-    if s.get_opt(&vol_path)?.is_none() {
-        report(&format!("creating volume {VOLUME} on {pool}"));
-        s.mutate(
-            "POST",
-            &format!("/1.0/storage-pools/{}/volumes/custom", encode_segment(&pool)),
+    // The registry's data stays on the pool it is on; a new root disk
+    // elsewhere does not move it, and never gets an empty copy.
+    let data_pool = match crate::volume::locate(&s, &facts.pools, VOLUME)? {
+        Some(p) => p,
+        None => {
+            report(&format!("creating volume {VOLUME} on {pool}"));
+            s.mutate(
+                "POST",
+                &format!("/1.0/storage-pools/{}/volumes/custom", encode_segment(&pool)),
             Some(&json!({"name": VOLUME, "type": "custom", "content_type": "filesystem", "config": {}})),
-            &format!("create volume {VOLUME}"),
-            other,
-        )?;
-    }
+                &format!("create volume {VOLUME}"),
+                other,
+            )?;
+            pool.clone()
+        }
+    };
 
     let env = [
         ("REGISTRY_HTTP_NET", "unix".into()),
@@ -320,7 +331,7 @@ pub fn setup(
         cfg[format!("environment.{k}")] = json!(v);
     }
     let devices = json!({
-        "data": {"type": "disk", "pool": pool, "source": VOLUME, "path": "/var/lib/registry"},
+        "data": {"type": "disk", "pool": data_pool, "source": VOLUME, "path": "/var/lib/registry"},
         "https": {
             "type": "proxy",
             "listen": format!("tcp:{addr}"),

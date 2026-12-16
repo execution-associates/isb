@@ -17,7 +17,7 @@ pub(crate) struct CreateArgs {
     /// Memory limit: 512m, 8g, 8GiB.
     #[arg(short, long)]
     pub(crate) memory: Option<String>,
-    /// Storage pool (`auto`: isb-sandboxes, else incus-zfs, else default, else first).
+    /// Storage pool (`auto`: isb-sandboxes, else $ISB_STORAGE_POOL, else incus-zfs, else default, else first).
     #[arg(short, long)]
     pub(crate) storage: Option<String>,
     /// `auto`, `none`, `always`, or a raw.idmap value.

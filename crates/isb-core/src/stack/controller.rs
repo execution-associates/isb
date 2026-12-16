@@ -1260,9 +1260,6 @@ impl Worker {
         let Ok(host) = crate::sandbox::host_facts(self.client()) else {
             return;
         };
-        let Ok(pool) = host.pick_pool(spec.storage.as_deref()) else {
-            return;
-        };
         for v in &spec.volumes {
             if v.mount_type != crate::spec::MountType::Volume {
                 continue;
@@ -1274,11 +1271,9 @@ impl Worker {
             let name = d
                 .and_then(|d| d.name.clone())
                 .unwrap_or_else(|| v.source.clone());
-            let vpool = match v.pool.as_deref().or(d.and_then(|d| d.pool.as_deref())) {
-                Some(p) if p != "auto" => p.to_string(),
-                _ => pool.clone(),
-            };
-            match crate::volume::remove(self.client(), &vpool, &name) {
+            // An `auto` volume is wherever it exists, not where a new one goes.
+            let req = v.pool.as_deref().or(d.and_then(|d| d.pool.as_deref()));
+            match crate::volume::remove_existing(self.client(), &host.pools, &name, req) {
                 Ok(()) => self.log(&format!("volume {name}: deleted")),
                 Err(e) if e.is_not_found() => {}
                 // Another service of the stack may still be using it.

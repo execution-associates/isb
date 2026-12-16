@@ -184,13 +184,13 @@ service mounts is never created.
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | `<project>_<key>`; the key if `external` | The incus volume name. Set it to share one volume across projects. |
-| `pool` | string | `auto` | Storage pool. `auto` means the root pool of the sandbox that mounts it. A named pool must exist. |
+| `pool` | string | `auto` | Storage pool. `auto` means the pool the volume already exists on, else the root pool of the sandbox that mounts it. A named pool must exist. |
 | `config` | map of string | `{}` | Volume config keys (`size: 10GiB`). Applied only when isb creates the volume; never compared or changed later. |
 | `external` | bool | `false` | The volume must already exist. isb never creates it; `plan` and `up` fail if it is missing. |
 | `keep` | bool | `false` | Never deleted by the cleanup of volumes whose sandbox is gone ([volume lifetime](../concepts/sandboxes.md#what-happens-to-a-sandboxs-volumes)). For a cache shared between sandboxes, or data that must outlive them. |
 
 A volume is created before the sandbox that mounts it. If two sandboxes resolve
-the same volume to different pools, each pool gets its own volume.
+the same volume to different named pools, each pool gets its own volume.
 
 ## `secrets.<key>`
 
@@ -363,13 +363,16 @@ type: vm
 ### `storage`
 
 String, default `auto`. The pool for the root disk. `auto` (or empty) picks
-`incus-zfs` if it exists, else `default`, else the first pool; no pools at all is
-an error. A new sandbox from `isb up`, `isb create`, the SDK, MCP or isbx picks
-`isb-sandboxes` first when that pool exists (stacks, apps and builds never do),
-and a volume it mounts that already exists on another pool is used where it is. A named pool must exist. Becomes the `root` device
+the daemon's `--storage-pool` (`ISB_STORAGE_POOL`) when set, else `incus-zfs` if
+it exists, else `default`, else the first pool; no pools at all is an error, and
+so is a `--storage-pool` that does not exist. A new sandbox from `isb up`, `isb
+create`, the SDK, MCP or isbx picks `isb-sandboxes` first when that pool exists
+(stacks, apps and builds never do). A volume any instance mounts that already
+exists on another pool is used where it is ([`volumes`](#volumes), "Named
+volume pool"). A named pool must exist. Becomes the `root` device
 `{type: disk, path: /, pool: <pool>}` in the create request. Fixed at creation; a
 root disk on another pool is reported as a note. This resolved pool is also the
-`auto` pool for named volumes the sandbox mounts.
+`auto` pool for new named volumes the sandbox mounts.
 
 ### `cpus`
 
@@ -610,8 +613,12 @@ default). In a bare spec over RPC or the library, with no top-level volumes, the
 source is the incus volume name itself.
 
 **Named volume pool.** The mount's `pool`, else the top-level volume's `pool`,
-else `auto`. `auto` means this sandbox's root pool (`storage`). A named pool must
-exist.
+else `auto`. `auto` means the pool the volume already exists on, whatever pool
+the sandbox's root disk is on, so a replica re-created on another pool mounts the
+data it had; a volume that exists nowhere yet is created on this sandbox's root
+pool (`storage`). An `auto` volume that exists on more than one pool is an error
+naming the pools: isb does not guess which copy holds the data. A named pool must
+exist, and is used as named.
 
 **`external`.** True on either the mount or the top-level volume makes the
 volume required: `plan` and `up` fail if it does not exist.
@@ -1348,7 +1355,7 @@ Compose (take service names; all services when none are given):
 |---|---|
 | `up [SVC...] [-d] [--no-log-prefix] [-t D] [--prune-devices] [--no-ready] [--json]` | Create or reconcile. For every published range, prints `SERVICE DEVICE LISTEN` on stdout with the listen address in use, whether `up` added the device or found it already correct. With `--json`, each report's `ports` object maps device to that address. Then, like `docker compose up`, stays in the foreground (see [Foreground `up`](#foreground-up)); `-d` returns instead and leaves the sandboxes running. |
 | `plan [SVC...] [--prune-devices] [--json] [--exit-code]` | Show what `up` would change. |
-| `down [SVC...] [--volumes]` | Delete the sandboxes (running ones are stopped). With `--volumes` and no service list, also delete the file's non-external named volumes: every one a service mounts, in the pool `up` used (mount `pool`, else top-level `pool`, else that sandbox's `storage` pool), plus declared ones no service mounts (in their `pool`, `auto` meaning the host default). A volume still in use is kept with a message. With a service list, `--volumes` is ignored with a message. |
+| `down [SVC...] [--volumes]` | Delete the sandboxes (running ones are stopped). With `--volumes` and no service list, also delete the file's non-external named volumes: every one a service mounts, in the pool `up` used (mount `pool`, else top-level `pool`, else the pool it exists on), plus declared ones no service mounts (in their `pool`, `auto` meaning the pool it exists on). A volume still in use is kept with a message. With a service list, `--volumes` is ignored with a message. |
 | `config [--services]` | Print the resolved file. |
 | `ps [SVC...] [--json]` | Status per service; without a compose file, running instances. |
 | `exec TARGET [-u USER] [-w CWD] [-e K=V] [-l] [-t\|-T] [-i\|-n] [--timeout D] -- ARGV...` | Run argv (no shell). `TARGET` is a service (by key or by its instance name) if a compose file defines it, else an instance. TTY when stdin and stdout are terminals; a pipe or file on stdin is forwarded (as ssh does), a terminal only with a TTY, `-i` or `-T`; `-n` never forwards it. Exit code is the command's, or 125 if isb itself failed. |
@@ -1403,7 +1410,7 @@ incus_project: default
 
 x-base: &base                     # dropped after anchors are resolved
   image: images:debian/12
-  storage: auto                   # isb-sandboxes (new sandboxes), incus-zfs, default, first pool
+  storage: auto                   # isb-sandboxes (new sandboxes), ISB_STORAGE_POOL, incus-zfs, default, first pool
   incus_profiles: [default]
   idmap: auto                     # raw.idmap only where /etc/subuid needs it
 

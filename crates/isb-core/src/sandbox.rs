@@ -26,7 +26,7 @@ use crate::plan::{
 };
 use crate::spec::{ExecDefaults, PortSpec, ReadyCheck, SandboxSpec};
 pub use options::{EnsureOptions, own_volumes};
-pub use pool::resolve_for;
+pub use pool::{relocate_volumes, resolve_for};
 pub use prune::{PruneItem, prune_missing_path};
 pub use ready::{has_default_route, wait_ready};
 #[doc(hidden)]
@@ -156,6 +156,7 @@ pub fn host_facts(client: &Client) -> Result<HostFacts> {
         subids: SubIds::read_host(),
         pools,
         prefer: None,
+        storage_pool: plan::storage_pool(),
         path_map: HostFacts::detect_path_map(),
         initial_copy: ext("disk_initial_copy"),
         initial_owner: ext("storage_initial_owner"),
@@ -171,14 +172,15 @@ pub fn host_facts(client: &Client) -> Result<HostFacts> {
 }
 
 /// Resolve a spec against this host. Relative bind paths anchor at `base`.
+/// An `auto` volume that already exists is used on the pool it is on
+/// ([`relocate_volumes`]).
 pub fn resolve(
     client: &Client,
     spec: &SandboxSpec,
     defs: &VolumeDefs,
     base: &Path,
 ) -> Result<Desired> {
-    let host = host_facts(client)?;
-    plan::resolve(spec, defs, &host, base)
+    resolve_for(client, spec, defs, base, false)
 }
 
 fn get_actual(client: &Client, name: &str) -> Result<Option<Actual>> {

@@ -698,15 +698,17 @@ fn run(ctx: &Ctx, cmd: Cmd) -> Result<u8> {
 
 fn volume_local(ctx: &Ctx, v: VolumeCmd) -> Result<u8> {
     let c = ctx.client(None);
-    let pool =
-        |p: Option<String>| -> Result<String> { sandbox::host_facts(&c)?.pick_pool(p.as_deref()) };
+    // An existing volume's own pool, else where a new one goes.
+    let vpool = |name: &str, p: Option<String>| -> Result<String> {
+        isb::volume::pool_for(&c, &sandbox::host_facts(&c)?, name, p.as_deref())
+    };
     match v {
         VolumeCmd::Create {
             name,
             pool: p,
             config,
         } => {
-            let pool = pool(p)?;
+            let pool = vpool(&name, p)?;
             let mut cfg = BTreeMap::new();
             for kv in &config {
                 let (k, v) = shorthand::key_value(kv)?;
@@ -740,13 +742,13 @@ fn volume_local(ctx: &Ctx, v: VolumeCmd) -> Result<u8> {
             }
         }
         VolumeCmd::Inspect { name, pool: p, .. } => {
-            let pool = pool(p)?;
+            let pool = vpool(&name, p)?;
             let v = isb::volume::get(&c, &pool, &name)?
                 .ok_or_else(|| Error::NotFound(format!("volume {name} in pool {pool}")))?;
             print_json(&v);
         }
         VolumeCmd::Rm { name, pool: p } => {
-            let pool = pool(p)?;
+            let pool = vpool(&name, p)?;
             isb::volume::remove(&c, &pool, &name)?;
         }
         VolumeCmd::Prune {

@@ -31,6 +31,12 @@ pub(crate) struct ServeArgs {
     /// full avg10) is at or above this percentage; 0 turns it off.
     #[arg(long, env = "ISB_START_IO_PRESSURE", default_value_t = isb::stack::pacing::DEFAULT_IO_PRESSURE)]
     pub(crate) start_io_pressure: f64,
+    /// The storage pool new root disks and new named volumes go on when
+    /// their spec says `auto` (stacks, apps, builds, the registry), ahead of
+    /// `incus-zfs` and `default`; it must exist. A volume that already exists
+    /// is used on the pool it is on.
+    #[arg(long, env = "ISB_STORAGE_POOL")]
+    pub(crate) storage_pool: Option<String>,
     /// Cloudflare Access team domain (https://TEAM.cloudflareaccess.com).
     #[arg(long, env = "CF_ACCESS_TEAM_DOMAIN")]
     pub(crate) access_team_domain: Option<String>,
@@ -365,6 +371,7 @@ pub(crate) fn serve(ctx: &Ctx, a: ServeArgs) -> Result<u8> {
         }
         None => {}
     }
+    isb::plan::set_storage_pool(a.storage_pool.clone());
     let cfg = ServeConfig {
         listen: a
             .listen

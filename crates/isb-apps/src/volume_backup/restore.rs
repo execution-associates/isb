@@ -11,7 +11,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{VolumeBackups, incus, model, org_pool};
+use super::{VolumeBackups, incus, model, org_pools, volume_pool};
 use crate::backup::{Compression, Destination};
 use crate::client::Client;
 use crate::error::{Error, Result};
@@ -165,7 +165,8 @@ impl VolumeBackups {
         by: &str,
     ) -> Result<(Run, model::Staged)> {
         model::validate_volume_name(&req.name)?;
-        let (oc, pool) = org_pool(self.client(), org)?;
+        // The staged volume goes on the pool of the volume it restores.
+        let (oc, pool) = volume_pool(self.client(), org, &req.name)?;
         let from = self.restore_source(org, &req, &oc, &pool)?;
         let instance = self.restore_instance(&oc, &pool, &req)?;
         let stamp = model::stamp(super::now());
@@ -261,7 +262,7 @@ impl VolumeBackups {
 
     /// Make the staged volume and mount it. Whether it was attached.
     fn restore_once(&self, job: &Job, log: &mut RunLog) -> Result<bool> {
-        let (oc, pool) = org_pool(self.client(), job.org)?;
+        let (oc, pool) = volume_pool(self.client(), job.org, job.volume)?;
         let mut labels = vec![
             (model::KEY_RESTORE_OF, job.volume.to_string()),
             (model::KEY_RESTORE_FROM, job.from.label()),
@@ -335,8 +336,12 @@ impl VolumeBackups {
 
     /// The org's staged restores (of `volume`, or all).
     pub fn staged_list(&self, org: &OrgId, volume: Option<&str>) -> Result<Vec<StagedRestore>> {
-        let (oc, pool) = org_pool(self.client(), org)?;
-        let mut out: Vec<StagedRestore> = crate::volume::list(&oc, &pool)?
+        let (oc, pools) = org_pools(self.client(), org)?;
+        let mut all = Vec::new();
+        for pool in &pools {
+            all.extend(crate::volume::list(&oc, pool)?);
+        }
+        let mut out: Vec<StagedRestore> = all
             .into_iter()
             .filter_map(|v| {
                 let of = v.config.get(model::KEY_RESTORE_OF)?.clone();
@@ -366,7 +371,7 @@ impl VolumeBackups {
         model::validate_volume_name(volume)?;
         let staged = model::staged(volume, stamp);
         model::validate_volume_name(&staged.volume)?;
-        let (oc, pool) = org_pool(self.client(), org)?;
+        let (oc, pool) = volume_pool(self.client(), org, &staged.volume)?;
         let info = incus::volume(&oc, &pool, &staged.volume)?;
         if info.config.get(model::KEY_RESTORE_OF).map(String::as_str) != Some(volume) {
             return Err(Error::invalid(format!(

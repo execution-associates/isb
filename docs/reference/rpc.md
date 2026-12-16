@@ -181,7 +181,9 @@ with that id is running (it finished, or never existed).
 | `volume.remove` | `name`, `pool?` | null; refused while in use |
 
 A volume is `{name, pool, content_type, config, used_by}`. `pool` defaults to
-`auto` (incus-zfs, else default, else the first pool).
+`auto`: the pool the volume exists on (an error when it is on more than one), and
+for a new one the daemon's `ISB_STORAGE_POOL`, else incus-zfs, else default, else
+the first pool.
 
 ### Prune
 

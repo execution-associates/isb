@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 
 use serde_json::{Value, json};
 
-use super::{incus, model, org_pool, pre_snapshot};
+use super::{incus, model, pre_snapshot, volume_pool};
 use crate::backup::{BackupFile, BackupSpec, Backups, Compression, Destination};
 use crate::client::Client;
 use crate::error::{Error, Result};
@@ -33,7 +33,7 @@ pub fn backup_once(
 ) -> Result<Value> {
     let d = bk.destination_get(org, &spec.destination)?;
     let c = bk.client(org, &d)?;
-    let (oc, pool) = org_pool(bk.apps().client(), org)?;
+    let (oc, pool) = volume_pool(bk.apps().client(), org, volume)?;
     let info = incus::volume(&oc, &pool, volume)?;
     let settings = super::load_settings(bk.state_dir(), org, volume);
     let prefix = crate::backup::backup_prefix(&d, org, &spec.name);
@@ -185,7 +185,7 @@ pub fn files(bk: &Backups, org: &OrgId, d: &Destination, prefix: &str) -> Result
 /// What a volume backup's source must be: a volume in the org.
 pub fn check_source(bk: &Backups, org: &OrgId, volume: &str) -> Result<VolumeInfo> {
     model::validate_volume_name(volume)?;
-    let (oc, pool) = org_pool(bk.apps().client(), org)?;
+    let (oc, pool) = volume_pool(bk.apps().client(), org, volume)?;
     incus::volume(&oc, &pool, volume)
 }
 

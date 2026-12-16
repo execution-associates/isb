@@ -112,6 +112,77 @@ pub fn get(client: &Client, pool: &str, name: &str) -> Result<Option<VolumeInfo>
         .map(|v| VolumeInfo::from_api(pool, &v)))
 }
 
+/// The one pool of `pools` that holds the volume `name`, asking `exists`
+/// about each: `None` when none does. A volume on two pools is an error, not
+/// a guess: attaching the wrong copy (an empty one, a stale one) loses data.
+pub fn locate_with(
+    pools: &[String],
+    name: &str,
+    mut exists: impl FnMut(&str) -> Result<bool>,
+) -> Result<Option<String>> {
+    let mut found: Vec<&str> = Vec::new();
+    for p in pools {
+        if exists(p)? {
+            found.push(p);
+        }
+    }
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).to_string())),
+        many => Err(Error::invalid(format!(
+            "volume {name} exists on more than one storage pool ({}); isb will not \
+             guess which copy holds the data: delete or rename the others, or name \
+             the pool explicitly",
+            many.join(", ")
+        ))),
+    }
+}
+
+/// The pool the volume `name` already exists on, in `client`'s project
+/// ([`locate_with`]).
+pub fn locate(client: &Client, pools: &[String], name: &str) -> Result<Option<String>> {
+    locate_with(pools, name, |p| {
+        Ok(client.get_opt(&vol_path(p, name))?.is_some())
+    })
+}
+
+/// The pool for the named volume `name`: an explicit `requested` pool
+/// as is; otherwise (`None`, `auto`) the pool it already exists on, and only
+/// for a volume that exists nowhere [`HostFacts::pick_pool`]'s choice.
+///
+/// [`HostFacts::pick_pool`]: crate::plan::HostFacts::pick_pool
+pub fn pool_for(
+    client: &Client,
+    host: &crate::plan::HostFacts,
+    name: &str,
+    requested: Option<&str>,
+) -> Result<String> {
+    if requested.is_some_and(|p| p != "auto" && !p.is_empty()) {
+        return host.pick_pool(requested);
+    }
+    match locate(client, &host.pools, name)? {
+        Some(p) => Ok(p),
+        None => host.pick_pool(None),
+    }
+}
+
+/// Delete the named volume `name` where it is: on `requested` when that
+/// names a pool, else ([`None`], `auto`) on whichever of `pools` holds it
+/// ([`locate`]; not found when none does). Refuses while an instance uses it.
+pub fn remove_existing(
+    client: &Client,
+    pools: &[String],
+    name: &str,
+    requested: Option<&str>,
+) -> Result<()> {
+    let pool = match requested {
+        Some(p) if p != "auto" && !p.is_empty() => p.to_string(),
+        _ => locate(client, pools, name)?
+            .ok_or_else(|| Error::NotFound(format!("volume {name} on any pool")))?,
+    };
+    remove(client, &pool, name)
+}
+
 /// Create if missing. Returns true if this call created it.
 pub fn ensure(client: &Client, pool: &str, name: &str, config: &Props) -> Result<bool> {
     if get(client, pool, name)?.is_some() {

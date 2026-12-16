@@ -69,6 +69,7 @@ mod tests {
             },
             pools: vec!["default".into()],
             prefer: None,
+            storage_pool: None,
             path_map: None,
             initial_copy: false,
             initial_owner: false,
