@@ -1,52 +1,39 @@
 // Supervisor for an OCI pod. Incus discards init's wait status on shutdown.
 // Keep the record on the root disk so it survives both shutdown and a
 // daemon restart. A single fixed-size pwrite publishes each transition.
-#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <ifaddrs.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t child, stopping;
 
-// Incus configures eth0 and writes /etc/hosts during OCI startup. Install
-// the pod names after that, before any app code or readiness checks run.
+// Incus names the UTS namespace after the instance. Set the short
+// hostname before the app starts, then drop to its configured uid.
 static int identity(const char *fqdn, const char *user) {
-    char host[64], ip[INET_ADDRSTRLEN];
+    char host[64];
     size_t len = strcspn(fqdn, ".");
     if (!len || len >= sizeof host)
         return -1;
     memcpy(host, fqdn, len);
     host[len] = '\0';
-    if (sethostname(host, len) || setenv("HOSTNAME", host, 1))
-        return -1;
-    struct ifaddrs *addrs;
-    if (getifaddrs(&addrs))
-        return -1;
-    const char *addr = NULL;
-    for (struct ifaddrs *a = addrs; a; a = a->ifa_next) {
-        if (a->ifa_addr && a->ifa_addr->sa_family == AF_INET && !strcmp(a->ifa_name, "eth0")) {
-            struct sockaddr_in *sin = (struct sockaddr_in *)a->ifa_addr;
-            addr = inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof ip);
-            break;
-        }
-    }
-    freeifaddrs(addrs);
-    if (!addr) {
-        errno = EADDRNOTAVAIL;
+    if (sethostname(host, len) || setenv("HOSTNAME", host, 1)) {
+        perror("pod-init: set hostname");
         return -1;
     }
-    int fd = open("/etc/hosts", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
-    if (fd < 0 || dprintf(fd, "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n%s %s%s%s\n",
-                          ip, fqdn, fqdn[len] ? " " : "", fqdn[len] ? host : "") < 0 || close(fd))
+    // Incus mounts its own hosts file at startup. Overlay the pod file
+    // within the guest mount namespace so the Incus copy stays intact.
+    if (mount("/etc/isb/pod-hosts", "/etc/hosts", NULL, MS_BIND, NULL)) {
+        perror("pod-init: mount hosts");
         return -1;
+    }
     char *end;
     unsigned long uid = strtoul(user, &end, 10);
     if (!*user || *end || uid >= UINT_MAX)

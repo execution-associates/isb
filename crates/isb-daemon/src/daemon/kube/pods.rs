@@ -25,6 +25,7 @@ const REV: &str = "user.isb.pod.revision";
 const PATHS: &str = "user.isb.pod.paths";
 const FILES: &str = "user.isb.pod.files";
 const INIT: &str = "/etc/isb/pod-init";
+const HOSTS: &str = "/etc/isb/pod-hosts";
 const RECORD: &str = "/etc/isb/pod-status";
 const POLICY: &str = "user.isb.pod.restart";
 const CHECK: &str = "user.isb.pod.healthcheck";
@@ -230,7 +231,7 @@ struct Upload {
 impl Directory {
     fn decode(&self) -> Result<Upload> {
         let path = files::clean_path(&self.path)?;
-        if matches!(path.as_str(), INIT | RECORD) {
+        if matches!(path.as_str(), INIT | RECORD | HOSTS) {
             return Err(Error::invalid("reserved pod supervisor path"));
         }
         if let Some(why) = files::refuse_path(&path, false, &[]) {

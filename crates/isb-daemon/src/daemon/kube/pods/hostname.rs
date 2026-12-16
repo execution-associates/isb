@@ -68,6 +68,18 @@ pub(super) fn install_init(
     let mut patch = Map::new();
     let mut prefix = String::new();
     if let Some(fqdn) = host {
+        let ip = raw["devices"]["eth0"]["ipv4.address"]
+            .as_str()
+            .and_then(|v| v.parse::<std::net::Ipv4Addr>().ok())
+            .ok_or_else(|| Error::invalid("pod needs a pinned IPv4 address"))?;
+        let names = match fqdn.split_once('.') {
+            Some((short, _)) => format!("{fqdn} {short}"),
+            None => fqdn.to_owned(),
+        };
+        let hosts = format!(
+            "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n{ip} {names}\n"
+        );
+        client.push_file(name, HOSTS, hosts.as_bytes(), 0, 0, 0o644)?;
         let uid = id("oci.uid");
         patch.insert(APP_UID.into(), uid.to_string());
         patch.insert("oci.uid".into(), "0".into());

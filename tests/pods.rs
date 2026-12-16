@@ -485,16 +485,7 @@ fn stateful_pod_identity() {
         );
         let sb = Sandbox::get(&client, "pod-demo-web-0").unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
-        let ip = loop {
-            let row = &call("pod_status", json!({"namespace":"demo","name":"web-0"}))["pods"][0];
-            assert_eq!(row["uid"], uid);
-            assert_eq!(row["ready"], false);
-            if let Some(ip) = row["ip"].as_str().filter(|s| !s.is_empty()) {
-                break ip.to_owned();
-            }
-            assert!(Instant::now() < deadline, "{row}");
-            std::thread::sleep(Duration::from_millis(250));
-        };
+        let ip = unready_ip(&call, uid, deadline);
         let fqdn = "web-0.web.demo.svc.cluster.local";
         assert_eq!(sb.exec(["hostname"]).unwrap().stdout_text(), "web-0\n");
         assert_eq!(
@@ -563,5 +554,21 @@ fn assert_peer_dns(peer: &Sandbox, fqdn: &str, ip: &str, deadline: Instant) {
             assert!(Instant::now() < deadline, "{name} not pointing to {ip}");
             std::thread::sleep(Duration::from_millis(250));
         }
+    }
+}
+
+fn unready_ip(call: &impl Fn(&str, Value) -> Value, uid: &str, deadline: Instant) -> String {
+    loop {
+        let row = &call("pod_status", json!({"namespace":"demo","name":"web-0"}))["pods"][0];
+        assert_eq!(row["uid"], uid);
+        assert_eq!(row["ready"], false);
+        if let Some(ip) = row["ip"].as_str().filter(|s| !s.is_empty()) {
+            return ip.to_owned();
+        }
+        if Instant::now() >= deadline || row["message"] == "Stopped" {
+            let logs = call("pod_logs", json!({"name":"pod-demo-web-0","tail":10}));
+            panic!("{row} {logs}");
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
