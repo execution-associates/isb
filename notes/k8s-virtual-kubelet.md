@@ -114,7 +114,8 @@ whole CPUs and decimal bytes respectively.
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
   `user` or `working_dir` replaces the instance (same name, new
-  instance). A changed `files` rewrites them in place.
+  instance). A new pod UID also replaces the instance so emptyDir starts fresh.
+  A changed `files` rewrites them in place and removes previously projected files omitted from the new list.
 - Response: `pod_status` for this pod.
 
 **`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends

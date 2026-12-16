@@ -16,6 +16,7 @@ const NS: &str = "user.isb.k8s.namespace";
 const UID: &str = "user.isb.k8s.uid";
 const OWNER: &str = "user.isb.pod.owner";
 const REV: &str = "user.isb.pod.revision";
+const PATHS: &str = "user.isb.pod.paths";
 const FILES: &str = "user.isb.pod.files";
 const CHECK: &str = "user.isb.pod.healthcheck";
 
@@ -202,6 +203,39 @@ impl File {
     }
 }
 
+// Remember only paths, so removing a projected key also removes the old
+// file after a daemon restart. Never enumerate or clear the mount directory.
+fn prune_files(
+    client: &Client,
+    instance: &str,
+    previous: Option<&String>,
+    keep: &[&str],
+) -> Result<()> {
+    let Some(previous) = previous else {
+        return Ok(());
+    };
+    let paths: Vec<String> =
+        serde_json::from_str(previous).map_err(|_| Error::invalid("invalid pod file list"))?;
+    for old in paths {
+        let file = files::clean_path(&old)?;
+        if keep.contains(&file.as_str()) || files::refuse_path(&file, false, &[]).is_some() {
+            continue;
+        }
+        let url = format!("{}/files?path={}", path(instance), encode_segment(&file));
+        if let Err(e) = client.mutate(
+            "DELETE",
+            &url,
+            None,
+            "remove projected file",
+            std::time::Duration::from_secs(30),
+        ) && !e.is_not_found()
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 fn deliver(client: &Client, instance: &str, uploads: &[Upload]) -> Result<()> {
     for f in uploads {
         files::make_parents(client, instance, &f.path, 0, 0)?;
@@ -297,7 +331,13 @@ fn apply(
     };
     let rev = a.spec.revision();
     let files = hash(&serde_json::to_vec(&(&a.spec.dirs, &a.spec.files)).unwrap());
+    let paths: Vec<_> = uploads
+        .iter()
+        .filter(|u| u.data.is_some())
+        .map(|u| u.path.as_str())
+        .collect();
     desired.config.extend([
+        (PATHS.into(), serde_json::to_string(&paths).unwrap()),
         (KIND.into(), "pod".into()),
         (NAME.into(), a.name),
         (NS.into(), a.namespace),
@@ -315,14 +355,15 @@ fn apply(
         .config
         .entry("boot.autorestart".into())
         .or_insert_with(|| "false".into());
-    let replace = old
-        .as_ref()
-        .is_some_and(|i| i.config.get(REV) != Some(&rev));
+    let replace = old.as_ref().is_some_and(|i| {
+        i.config.get(REV) != Some(&rev) || i.config.get(UID) != desired.config.get(UID)
+    });
     if replace {
         Sandbox::remove(&client, &instance, true)?;
     }
     if let Some(i) = old.filter(|_| !replace) {
         if i.config.get(FILES) != Some(&files) {
+            prune_files(&client, &instance, i.config.get(PATHS), &paths)?;
             deliver(&client, &instance, &uploads)?;
         }
         // A completed job stays completed across identical applies.
