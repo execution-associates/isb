@@ -1,0 +1,34 @@
+name: vk
+secrets:
+  vk-token: {external: true}
+  vk-config: {external: true}
+  vk-client-ca: {external: true}
+  vk-key: {external: true}
+services:
+  node:
+    image: registry:isb-vk:pending
+    labels: {owner: astra-k0.5}
+    deploy:
+      replicas: 1
+      update_config: {order: stop-first}
+    user: '65532'
+    mem_limit: 1GiB
+    environment:
+      ISB_ORG: k8s-test
+      ISB_URL: http://10.11.12.1:8481
+      KUBECONFIG: /run/secrets/vk-config
+    secrets:
+      - {source: vk-token, uid: 65532, mode: '0400'}
+      - {source: vk-config, uid: 65532, mode: '0400'}
+      - {source: vk-client-ca, uid: 65532, mode: '0400'}
+      - {source: vk-key, uid: 65532, mode: '0400'}
+    command:
+      - /busybox
+      - sh
+      - -ec
+      - |
+        until [ -s /tmp/node.crt ]; do /busybox sleep 1; done
+        read -r NODE_IP < /tmp/node.ip
+        read -r ISB_TOKEN < /run/secrets/vk-token || true
+        export NODE_IP ISB_TOKEN
+        exec /isb-vk -tls-cert /tmp/node.crt -tls-key /run/secrets/vk-key -client-ca /run/secrets/vk-client-ca -client-cn system:apiserver

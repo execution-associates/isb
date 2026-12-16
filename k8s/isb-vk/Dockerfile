@@ -8,3 +8,4 @@ RUN CGO_ENABLED=0 go build -trimpath -o /isb-vk .
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /isb-vk /isb-vk
 ENTRYPOINT ["/isb-vk"]
+COPY --from=busybox:musl /bin/busybox /busybox

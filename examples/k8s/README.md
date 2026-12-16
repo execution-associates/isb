@@ -47,3 +47,29 @@ Timings use Kubernetes `creationTimestamp` and the Ready condition's
 `lastTransitionTime`, at one-second resolution. For these pods without
 probes, isb-vk reports Ready and Running in the same status update. This
 includes scheduling, image pulls and the provider's polling delay.
+
+## Run isb-vk, the virtual kubelet
+
+`isb-vk.yaml` runs isb-vk (`k8s/isb-vk/`) as stack `vk` in the same org.
+Build its image from `k8s/isb-vk/Dockerfile` into the org's registry as
+`isb-vk:pending` first. The image carries BusyBox only so the node can wait
+for its certificate.
+
+The stack reads four org secrets, all external:
+
+| Secret | Holds |
+|---|---|
+| `vk-token` | an org-scoped member API token for `k8s-test`, which owns the pods |
+| `vk-config` | a kubeconfig for `https://k3s.k8s:6443` (the admin one, for now) |
+| `vk-client-ca` | K3s's client CA (`/var/lib/rancher/k3s/server/tls/client-ca.crt`) |
+| `vk-key` | the private key for the node's serving certificate |
+
+isb-vk talks to isb serve at the org bridge's gateway
+(`ISB_URL=http://10.11.12.1:8481` in the preview VM). Only the API
+server's kubelet client certificate is accepted on port 10250; K3s signs it
+with CN `system:apiserver`.
+
+The serving certificate must name the node instance's address, which is
+known only once the replica is up. So the node starts, waits for
+`/tmp/node.crt`, and `sign-node-cert.sh` signs one with K3s's server CA and
+hands it over. Run that script after every deploy of `vk`.
