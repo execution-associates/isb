@@ -30,9 +30,6 @@ func (p *provider) instance(ctx context.Context, ns, name, container string) (st
 }
 
 func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container string, o api.ContainerLogOpts) (io.ReadCloser, error) {
-	if o.Follow || o.Previous || o.Timestamps {
-		return nil, errdefs.InvalidInput("isb does not support follow, previous or timestamps")
-	}
 	instance, err := p.instance(ctx, ns, name, container)
 	if err != nil {
 		return nil, err
@@ -42,10 +39,19 @@ func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container str
 		args["tail"] = o.Tail
 	}
 	if !o.SinceTime.IsZero() {
-		o.SinceSeconds = max(1, int(time.Since(o.SinceTime).Seconds())+1)
-	}
-	if o.SinceSeconds > 0 {
+		args["since"] = o.SinceTime.UTC().Format(time.RFC3339Nano)
+	} else if o.SinceSeconds > 0 {
 		args["since"] = fmt.Sprintf("%ds", o.SinceSeconds)
+	}
+	if o.Timestamps {
+		args["timestamps"] = true
+	}
+	if o.Previous {
+		args["previous"] = true
+	}
+	if o.Follow {
+		args["follow"] = true
+		return p.followLogs(ctx, args, o.LimitBytes)
 	}
 	var result struct{ Lines []string }
 	if err = p.call(ctx, "pod_logs", args, &result); err != nil {
