@@ -1,4 +1,4 @@
-// PID 1 for an OCI pod. Incus discards init's wait status on shutdown.
+// Supervisor for an OCI pod. Incus discards init's wait status on shutdown.
 // Keep the record on the root disk so it survives both shutdown and a
 // daemon restart. A single fixed-size pwrite publishes each transition.
 #include <errno.h>
@@ -31,7 +31,7 @@ static void record(int fd, unsigned restarts, int code) {
 }
 
 int main(int argc, char **argv) {
-    if (getpid() != 1 || argc < 3)
+    if (argc < 3)
         return 125;
     int fd = open("/etc/isb/pod-status", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "\036isb-pod-restart:%u\037\n", restarts);
         pid_t pid = fork();
         if (pid == 0) {
+            setpgid(0, 0);
             execvp(argv[2], argv + 2);
             int code = errno == ENOENT ? 127 : 126;
             perror(argv[2]);
@@ -61,6 +62,7 @@ int main(int argc, char **argv) {
             record(fd, restarts ? restarts - 1 : 0, 125);
             return 125;
         }
+        setpgid(pid, pid);
         child = pid;
         if (stopping)
             kill(pid, stopping);
@@ -79,8 +81,8 @@ int main(int argc, char **argv) {
             record(fd, restarts, code);
             return code;
         }
-        // No descendants of this attempt should survive into the next.
-        kill(-1, SIGKILL);
+        // Incus supplies PID 1. Clean up only this attempt's process group.
+        kill(-pid, SIGKILL);
         record(fd, restarts, -2);
         clock_gettime(CLOCK_MONOTONIC, &ended);
         if (ended.tv_sec - started.tv_sec >= 600)

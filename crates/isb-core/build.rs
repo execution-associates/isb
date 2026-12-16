@@ -1,4 +1,4 @@
-//! Embed a static PID 1 for OCI pods, including images with no shell or libc.
+//! Embed a static supervisor for OCI pods, including images with no shell or libc.
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {

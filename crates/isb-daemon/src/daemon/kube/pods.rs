@@ -826,6 +826,18 @@ mod tests {
             let start = std::time::Instant::now();
             loop {
                 let pod = invoke("pod_status", json!({"name":name,"namespace":"demo"}));
+                if pod["phase"] == "Unknown" && start.elapsed() > Duration::from_secs(10) {
+                    let client = crate::org::client(&base, &org);
+                    let name = pod["instance"].as_str().unwrap();
+                    eprintln!(
+                        "status {:?}, console {:?}",
+                        client.read_file(name, RECORD),
+                        client
+                            .console_log(name)
+                            .map(|v| String::from_utf8_lossy(&v).into_owned())
+                    );
+                    panic!("{pod}");
+                }
                 if pod["phase"] == phase && pod["restarts"] == restarts {
                     eprintln!("{policy} {pod}");
                     assert_eq!(pod["exit_code"], code);
