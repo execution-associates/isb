@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/virtual-kubelet/virtual-kubelet/node"
+	"github.com/virtual-kubelet/virtual-kubelet/node/nodeutil"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+func main() {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	cpu := flag.String("cpu", "4", "node CPU capacity")
+	memory := flag.String("memory", "8Gi", "node memory capacity")
+	pods := flag.String("pods", "110", "node pod capacity")
+	ip := flag.String("node-ip", os.Getenv("NODE_IP"), "kubelet IP reachable from the API server")
+	cert := flag.String("tls-cert", "", "kubelet certificate file")
+	key := flag.String("tls-key", "", "kubelet private key file")
+	ca := flag.String("client-ca", "", "CA for the API server's kubelet client certificate")
+	cn := flag.String("client-cn", "kube-apiserver-kubelet-client", "required API server client common name")
+	flag.Parse()
+	base, org, token := strings.TrimRight(os.Getenv("ISB_URL"), "/"), os.Getenv("ISB_ORG"), os.Getenv("ISB_TOKEN")
+	if base == "" || org == "" || token == "" {
+		return fmt.Errorf("ISB_URL, ISB_ORG and ISB_TOKEN are required")
+	}
+	if net.ParseIP(*ip) == nil || *cn == "" {
+		return fmt.Errorf("set -node-ip and a nonempty -client-cn")
+	}
+	capacity := v1.ResourceList{}
+	for k, v := range map[v1.ResourceName]string{v1.ResourceCPU: *cpu, v1.ResourceMemory: *memory, v1.ResourcePods: *pods} {
+		q, err := resource.ParseQuantity(v)
+		if err != nil || q.Sign() <= 0 {
+			return fmt.Errorf("invalid %s capacity %q", k, v)
+		}
+		capacity[k] = q
+	}
+	p := &provider{client: client{base + "/orgs/" + url.PathEscape(org) + "/api/v1/tools/", token}}
+	mux := http.NewServeMux()
+	// NewNode wires the NodeController, lease, filtered PodController and HTTPS listener.
+	n, err := nodeutil.NewNode("isb", func(cfg nodeutil.ProviderConfig) (nodeutil.Provider, node.NodeProvider, error) {
+		configureNode(cfg.Node, *ip, capacity)
+		return p, nil, nil
+	}, func(cfg *nodeutil.NodeConfig) error {
+		cfg.SkipDownwardAPIResolution = true
+		cfg.Handler = mux
+		cfg.StreamCreationTimeout = 30 * time.Second
+		cfg.StreamIdleTimeout = 4 * time.Minute
+		return nil
+	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error { p.events = cfg.EventRecorder; return nil }),
+		nodeutil.AttachProviderRoutes(mux), nodeutil.WithTLSConfig(nodeutil.WithKeyPairFromPath(*cert, *key), nodeutil.WithCAFromPath(*ca), func(cfg *tls.Config) error {
+			cfg.VerifyConnection = func(state tls.ConnectionState) error {
+				if len(state.VerifiedChains) == 0 || state.PeerCertificates[0].Subject.CommonName != *cn {
+					return fmt.Errorf("expected API server client %q", *cn)
+				}
+				return nil
+			}
+			return nil
+		}))
+	if err != nil {
+		return err
+	}
+	return n.Run(ctx)
+}
+
+func configureNode(n *v1.Node, ip string, capacity v1.ResourceList) {
+	n.Labels[v1.LabelOSStable] = "linux"
+	n.Labels[v1.LabelArchStable] = runtime.GOARCH
+	n.Status.NodeInfo = v1.NodeSystemInfo{OperatingSystem: "linux", Architecture: runtime.GOARCH, ContainerRuntimeVersion: "isb://phase0"}
+	n.Status.Addresses = []v1.NodeAddress{{Type: v1.NodeInternalIP, Address: ip}}
+	n.Status.DaemonEndpoints.KubeletEndpoint.Port = 10250
+	n.Status.Capacity = capacity
+	n.Status.Allocatable = capacity.DeepCopy()
+	for i := range n.Status.Conditions {
+		c := &n.Status.Conditions[i]
+		c.Status = v1.ConditionFalse
+		c.LastHeartbeatTime = metav1.Now()
+		c.LastTransitionTime = c.LastHeartbeatTime
+	}
+}
