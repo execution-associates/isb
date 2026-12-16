@@ -688,7 +688,7 @@ notes, and add one line to the K8s log when you stop.
 
 ### Phase 2: stateful and exposed
 
-- [ ] K2.1 PVCs: StorageClass `isb` (default), with an external
+- [~] (astra-k2.1) K2.1 PVCs: StorageClass `isb` (default), with an external
   provisioner in isb-vk that makes isb named volumes and binds PVs. Pods
   mount them. Deleting with reclaim `Delete` removes the volume.
 - [ ] K2.2 Init containers run in order before the app container, sharing
@@ -698,7 +698,7 @@ notes, and add one line to the K8s log when you stop.
 - [ ] K2.4 Exposure. Ingress (class `isb`) maps onto isb stack domains.
   LoadBalancer Services become isb published ports, with
   `status.loadBalancer` filled in.
-- [ ] K2.5 ClusterIP VIPs. Allocate from a reserved slice of the org
+- [~] (astra-k2.5) K2.5 ClusterIP VIPs. Allocate from a reserved slice of the org
   bridge's subnet, and have isb's load balancer listen on them and spread
   over ready endpoints.
 - [ ] K2.6 Metrics: `/stats/summary` from isb metrics, so metrics-server
