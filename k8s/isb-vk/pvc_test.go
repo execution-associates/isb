@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 	storage "k8s.io/api/storage/v1"
@@ -163,5 +164,43 @@ func TestClaimModes(t *testing.T) {
 		}
 	default:
 		t.Fatal("missing rejection event")
+	}
+}
+
+// A restart between volume_create and PV creation must not strand a disk
+// when the owner has already deleted the claim.
+func TestWatchCancelledClaim(t *testing.T) {
+	c := testClaim()
+	c.Finalizers = []string{provisioning}
+	c.DeletionTimestamp = new(metav1.Now())
+	k := fake.NewClientset(c)
+	removed := make(chan struct{}, 1)
+	k.PrependReactor("update", "persistentvolumeclaims", func(a kt.Action) (bool, runtime.Object, error) {
+		claim := a.(kt.UpdateAction).GetObject().(*v1.PersistentVolumeClaim)
+		if !slices.Contains(claim.Finalizers, provisioning) {
+			removed <- struct{}{}
+		}
+		return false, nil, nil
+	})
+	var deleted atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/volume_delete" {
+			t.Errorf("unexpected tool %s", r.URL.Path)
+		}
+		deleted.Store(true)
+		fmt.Fprint(w, `{"error":"not_found"}`)
+	}))
+	defer server.Close()
+	p := provisioner{k, client{server.URL + "/", "fake"}, record.NewFakeRecorder(1)}
+	if err := p.start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-removed:
+		if !deleted.Load() {
+			t.Fatal("claim finalized before cleanup")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("did not process cancelled claim")
 	}
 }
