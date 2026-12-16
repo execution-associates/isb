@@ -147,8 +147,8 @@ Use `type: LoadBalancer` for an IPv4 TCP Service reachable on the isb
 host. Each `port` is published unchanged on `127.0.0.1` through the same
 balancer as a stack. Connect on that host or forward the port over SSH.
 A port in use stays pending and gets a warning event. NodePort listeners,
-UDP and source ranges are unsupported. Set `allocateLoadBalancerNodePorts:
-false` to avoid reserving unused node ports. Leave `loadBalancerClass`
+UDP and source ranges are unsupported. Set `allocateLoadBalancerNodePorts: false`
+to avoid reserving unused node ports. Leave `loadBalancerClass`
 unset or use `isb`.
 
 For a public hostname, configure the org's allowed domains and Caddy or

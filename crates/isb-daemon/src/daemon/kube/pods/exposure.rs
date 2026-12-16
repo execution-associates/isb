@@ -122,6 +122,7 @@ impl Publisher {
                 }
             }
         }
+        routes.retain(|r| !errors.contains_key(&r.service));
         let mut leases = self.leases.lock().unwrap();
         if let Some(m) = &self.ingress {
             errors.extend(m.set_ingress(org, routes)?);
@@ -142,12 +143,24 @@ impl Publisher {
                 )
             };
             match publish() {
-                Ok(_) => keys.push(key),
+                Ok(_) => keys.push((p.id, key)),
                 Err(e) => {
                     errors.insert(p.id, e.to_string());
                 }
             }
         }
+        // A multi-port Service is advertised only when all its ports bind.
+        let keys: Vec<_> = keys
+            .into_iter()
+            .filter_map(|(id, key)| {
+                if errors.contains_key(&id) {
+                    self.balancer.remove_route(&key);
+                    None
+                } else {
+                    Some(key)
+                }
+            })
+            .collect();
         if let Some(old) = leases.remove(org) {
             for key in old.keys {
                 if !keys.contains(&key) {

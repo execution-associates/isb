@@ -58,6 +58,14 @@ impl Manager {
             }
             routes = res.accepted.into_iter().filter(mine).collect();
         }
+        routes.retain(|r| !errors.contains_key(&r.service));
+        if st
+            .ingress
+            .get(org)
+            .map_or(routes.is_empty(), |current| *current == routes)
+        {
+            return Ok(errors);
+        }
         if routes.is_empty() {
             st.ingress.remove(org);
         } else {
