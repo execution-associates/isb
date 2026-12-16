@@ -17,11 +17,18 @@ type provider struct {
 	events record.EventRecorder
 	// pod_status omits the original spec. Keep immutable snapshots for VK's
 	// update comparisons. On restart VK replays pod_apply idempotently.
-	applied sync.Map // types.NamespacedName -> *v1.Pod
+	applied  sync.Map // types.NamespacedName -> *v1.Pod
+	creating sync.Map // types.NamespacedName -> *v1.Pod while pod_apply is in flight
 }
 
 func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 	copy := pod.DeepCopy()
+	key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+	// The synchronous VK adapter fails a pod on NotFound after one minute.
+	// A cold image pull can take longer. Keep the unconfirmed spec out of
+	// GetPod so a failed apply is still retried.
+	p.creating.Store(key, copy)
+	defer p.creating.CompareAndDelete(key, copy)
 	s, err := translate(pod)
 	if err != nil {
 		copy.Status = v1.PodStatus{Phase: v1.PodFailed, Reason: "UnsupportedPod", Message: err.Error()}
@@ -32,7 +39,7 @@ func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 			return err
 		}
 	}
-	p.applied.Store(types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}, copy)
+	p.applied.Store(key, copy)
 	return nil
 }
 
@@ -102,8 +109,12 @@ func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 // VK's synchronous provider adapter polls this method every five seconds.
 func (p *provider) GetPodStatus(ctx context.Context, ns, name string) (*v1.PodStatus, error) {
 	key := types.NamespacedName{Namespace: ns, Name: name}
+	_, creating := p.creating.Load(key)
 	snapshot, ok := p.applied.Load(key)
 	if !ok {
+		if creating {
+			return &v1.PodStatus{Phase: v1.PodPending}, nil
+		}
 		return nil, errdefs.NotFoundf("pod %s/%s not found", ns, name)
 	}
 	pod := snapshot.(*v1.Pod)
