@@ -539,3 +539,60 @@ fn stack_secret_rotate_changes_database_passwords() {
         .to_string();
     assert!(e.contains("exited") && e.contains("nope"), "{e}");
 }
+
+/// CoreDNS runs on distroless/static. Exercise both paths with a non-root
+/// process, a file delivered before start and no shell in the image.
+#[test]
+fn distroless_stack_and_pod() {
+    use isb::server::{Caller, Registry};
+    use serde_json::json;
+
+    if !enabled() {
+        return;
+    }
+    let image = "oci:registry.k8s.io/coredns/coredns:v1.12.0";
+    let client = test_org_client(&Client::new());
+    let s = SecretStack::new("minimal");
+    s.deploy(
+        &format!(
+            "secrets: {{tok: {{environment: ISB_TEST_TOK}}}}
+services:
+  dns:
+    image: {image}
+    user: '65532'
+    command: [/coredns, -dns.port, '1053']
+    secrets: [{{source: tok, uid: 65532, mode: '0400'}}]"
+        ),
+        &[("tok", "one")],
+    );
+    let check = |name: &str| {
+        assert!(
+            client
+                .read_file(name, "/var/lib/isb/secrets/restore")
+                .unwrap()
+                .is_none()
+        );
+        assert!(client.read_file(name, "/bin/sh").unwrap().is_none());
+        assert_eq!(
+            client.read_file(name, "/run/secrets/tok").unwrap().unwrap(),
+            b"one"
+        );
+        eprintln!("{name}: distroless, file delivered");
+    };
+    check(s.instance("dns").name());
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, Client::new(), None).unwrap();
+    let apply = registry
+        .tools()
+        .iter()
+        .find(|t| t.name == "pod_apply")
+        .unwrap();
+    let result = (apply.handler)(json!({
+        "org":common::test_org(), "name":"dns", "namespace":"demo", "uid":"distroless",
+        "spec":{"image":image, "user":"65532", "entrypoint":["/coredns"], "command":["-dns.port", "1053"],
+            "files":[{"path":"/run/secrets/tok", "mode":420, "content_b64":"b25l"}]}
+    }), &Caller::Local {uid:None}).unwrap();
+    let pod = &result["pods"][0];
+    assert_eq!(pod["phase"], "Running", "{pod}");
+    check(pod["instance"].as_str().unwrap());
+}

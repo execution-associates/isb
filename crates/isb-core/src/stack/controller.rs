@@ -1680,6 +1680,7 @@ impl Worker {
             // A (re)boot: /run/secrets is a fresh tmpfs, and the unit may be
             // from an older isb. Probing starts over.
             let restarted = rt.pid != 0;
+            let preseeded = std::mem::take(&mut rt.preseeded);
             rt.pid = pid;
             rt.started(Instant::now());
             rt.next_probe = None;
@@ -1690,8 +1691,7 @@ impl Worker {
                     .gate
                     .wait_pressure(&self.shared.stop, &mut |p| self.held(&i.name, p));
             }
-            let r = self.setup(def, &sb, spec, oci);
-            if let Err(e) = r {
+            if !preseeded && let Err(e) = self.setup(def, &sb, spec, oci) {
                 // Leave pid unset so the next pass tries again.
                 if let Some(rt) = self.rt.get_mut(&i.name) {
                     rt.pid = 0;
@@ -1780,15 +1780,13 @@ impl Worker {
 
     /// Secrets and the app's unit, after a boot or on creation.
     fn setup(&self, def: &StackDef, sb: &Sandbox, spec: &SandboxSpec, oci: bool) -> Result<()> {
-        // Read from the store now, never from the definition.
+        // Always read the current values from the store.
         let keys = spec.secret_keys();
         let values = if keys.is_empty() {
             BTreeMap::new()
         } else {
             super::secrets::values(&self.inner.secrets, &def.org, &def.secrets, keys)?
         };
-        // A new value for a secret the service takes with `on_change: none`
-        // is delivered without restarting the app.
         let none = |k: &str| def.on_change(&self.service, k) == OnChange::None;
         // An OCI app started before its files arrived: restart it once so
         // it reads them (the next pass finds them in place).
@@ -1865,8 +1863,8 @@ impl Worker {
         } else {
             BTreeMap::new()
         };
-        // An OCI app reads its files as it starts: write them into the new
-        // instance before its first start, rather than restarting it after.
+        // Deliver before init can open a secret. A second push during startup
+        // would truncate the same files while the app is reading them.
         let before_start = if oci && spec.has_secret_files() {
             let values = super::secrets::values(
                 &self.inner.secrets,
@@ -1881,8 +1879,6 @@ impl Worker {
         } else {
             None
         };
-        // Before a stop-first retire, so the old instance serves while it
-        // waits; held through the create, start and readiness checks.
         let inner = self.inner.clone();
         let held = &mut |p: f64| self.held(&format!("slot {slot}"), p);
         let Some(permit) = inner.gate.acquire(&self.shared.stop, held) else {
@@ -1911,7 +1907,9 @@ impl Worker {
         let created =
             crate::sandbox::ensure(self.client(), &d, EnsureOptions::default(), &mut report);
         drop(permit);
-        let result = created.and_then(|_| {
+        let result = created.and_then(|out| {
+            self.rt.entry(name.clone()).or_default().preseeded =
+                out.created && d.before_start.is_some();
             let inst = Inst {
                 name: name.clone(),
                 slot,

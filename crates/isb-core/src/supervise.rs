@@ -451,8 +451,12 @@ pub fn push_secret_files(
     }
     let (def_uid, def_gid) = numeric_user(spec.user.as_deref()).unwrap_or((0, 0));
     let refs = file_refs(client, name, spec)?;
-    make_dirs(client, name, "/var/lib/isb")?;
-    client.make_dir(name, SECRETS_STORE, 0, 0, 0o700)?;
+    // Only systemd units use the shell restore script and its backup copies.
+    let restore = !crate::plan::ImageSource::parse(&spec.image)?.is_oci();
+    if restore {
+        make_dirs(client, name, "/var/lib/isb")?;
+        client.make_dir(name, SECRETS_STORE, 0, 0, 0o700)?;
+    }
     let mut script =
         String::from("#!/bin/sh\n# Written by isb: puts the secrets back after a boot.\nset -e\n");
     for (n, s) in refs.iter().enumerate() {
@@ -472,6 +476,9 @@ pub fn push_secret_files(
             Some(_) => {}
         }
         client.push_file(name, &path, value, uid, gid, mode)?;
+        if !restore {
+            continue;
+        }
         let stored = format!("{SECRETS_STORE}/{n}");
         client.push_file(name, &stored, value, 0, 0, 0o400)?;
         script.push_str(&format!(
@@ -480,7 +487,9 @@ pub fn push_secret_files(
             sh_quote(&path)
         ));
     }
-    client.push_file(name, SECRETS_RESTORE, script.as_bytes(), 0, 0, 0o700)?;
+    if restore {
+        client.push_file(name, SECRETS_RESTORE, script.as_bytes(), 0, 0, 0o700)?;
+    }
     Ok(pushed)
 }
 
