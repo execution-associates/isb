@@ -214,3 +214,25 @@ func TestOptionalAndRequiredSources(t *testing.T) {
 		t.Fatal("accepted missing required secret")
 	}
 }
+
+func TestExpandCommandAfterDownwardAPI(t *testing.T) {
+	p, ch := volumeProvider(t, fake.NewClientset())
+	pod := examplePod()
+	c := &pod.Spec.Containers[0]
+	c.Env = []v1.EnvVar{
+		{Name: "POD_NAMESPACE", ValueFrom: &v1.EnvVarSource{FieldRef: &v1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}},
+		{Name: "LITERAL", Value: "$(UNKNOWN)"},
+	}
+	c.Command = []string{"/$(POD_NAMESPACE)/webhook"}
+	c.Args = []string{"--dns=webhook.$(POD_NAMESPACE).svc", "$$(POD_NAMESPACE):$(UNKNOWN):$(LITERAL):$"}
+	if err := p.CreatePod(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	s := nextSpec(t, ch)
+	if s.Entrypoint[0] != "/team/webhook" || s.Command[0] != "--dns=webhook.team.svc" || s.Command[1] != "$(POD_NAMESPACE):$(UNKNOWN):$(UNKNOWN):$" {
+		t.Fatalf("unexpected command %q %q", s.Entrypoint, s.Command)
+	}
+	if c.Command[0] != "/$(POD_NAMESPACE)/webhook" || c.Args[0] != "--dns=webhook.$(POD_NAMESPACE).svc" {
+		t.Fatal("expanded the original pod in place")
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"regexp"
 	"slices"
 	"sync"
 	"time"
@@ -117,6 +118,8 @@ func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.
 	if err := m.resolveEnv(pod, s.Env); err != nil {
 		return err
 	}
+	s.Entrypoint = expandArgs(s.Entrypoint, s.Env)
+	s.Command = expandArgs(s.Command, s.Env)
 	if len(pod.Spec.Containers[0].VolumeMounts) == 0 {
 		if err := p.applySpec(ctx, pod, s); err != nil {
 			return err
@@ -162,4 +165,24 @@ func (p *provider) refresh(ctx context.Context, key types.NamespacedName) error 
 		m.queue.AddAfter(key, time.Until(t.refresh))
 	}
 	return nil
+}
+
+var argumentRef = regexp.MustCompile(`\$\$|\$\([^)]*\)`)
+
+// Kubernetes expands command and args after resolving the container environment.
+// Keep unknown references literal and never expand a replacement a second time.
+func expandArgs(args []string, env map[string]string) []string {
+	out := slices.Clone(args)
+	for i, arg := range args {
+		out[i] = argumentRef.ReplaceAllStringFunc(arg, func(ref string) string {
+			if ref == "$$" {
+				return "$"
+			}
+			if value, ok := env[ref[2:len(ref)-1]]; ok {
+				return value
+			}
+			return ref
+		})
+	}
+	return out
 }
