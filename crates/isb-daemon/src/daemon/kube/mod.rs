@@ -34,6 +34,7 @@ pub(super) use look::{SINCE_NOTE, read_lines, since_cutoff, window_logs};
 pub(super) const READS: &[&str] = &[
     "pod_logs",
     "pod_status",
+    "pod_metrics",
     "instance_list",
     "instance_get",
     "app_logs",

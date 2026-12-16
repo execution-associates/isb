@@ -1,5 +1,6 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
+mod metrics;
 mod probes;
 mod stages;
 mod vip;
@@ -894,6 +895,7 @@ fn call(
         "pod_dns_set" => dns_set(&client, &org, c, args(a)?),
         "pod_delete" => stages::delete(workers, &client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
+        "pod_metrics" => metrics::snapshot(&client, &identity(c)),
         "pod_status" => {
             let a: Filter = args(a)?;
             let rows = find(&client, a.name.as_deref(), a.namespace.as_deref())?;
@@ -956,6 +958,11 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
                 json!({"name":string,"namespace":string,"grace_seconds":{"type":"integer","minimum":0,"default":30}}),
                 &["name"],
             ),
+        ),
+        (
+            "pod_metrics",
+            "Read CPU and memory for the caller’s running Kubernetes app instances.",
+            obj(json!({}), &[]),
         ),
         (
             "pod_status",

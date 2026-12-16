@@ -382,3 +382,60 @@ fn ordered_init_containers() {
     assert!(isb::volume::get(&client, &pool, &disk).unwrap().is_none());
     assert_eq!(call("pod_status", id), json!({"pods":[]}));
 }
+
+#[test]
+fn pod_metrics_busy_and_idle() {
+    if !common::enabled() {
+        return;
+    }
+    let org = common::test_org();
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, Client::new(), None).unwrap();
+    let call = |tool: &str, mut args: Value| {
+        args["org"] = json!(org);
+        let t = registry.tools().iter().find(|t| t.name == tool).unwrap();
+        (t.handler)(args, &Caller::Local { uid: None }).unwrap_or_else(|e| panic!("{tool}: {e}"))
+    };
+    for (name, script) in [("idle", "sleep 300"), ("busy", "while :; do :; done")] {
+        call(
+            "pod_apply",
+            json!({
+                "namespace":"metrics", "name":name, "uid":name,
+                "spec":{"image":"docker:busybox:1.37", "command":["sh","-c",script], "cpus":"1"}
+            }),
+        );
+    }
+    let snapshot = || {
+        let data = call("pod_metrics", json!({}));
+        let cpu = |name: &str| {
+            let row = data["pods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["namespace"] == "metrics" && p["uid"] == name)
+                .unwrap_or_else(|| panic!("missing {name}: {data}"));
+            assert!((1..1 << 30).contains(&row["memory_bytes"].as_u64().unwrap()));
+            row["cpu_ns"].as_u64().unwrap()
+        };
+        (
+            data["timestamp_ms"].as_u64().unwrap(),
+            cpu("busy"),
+            cpu("idle"),
+        )
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    let before = snapshot();
+    std::thread::sleep(Duration::from_secs(3));
+    let after = snapshot();
+    assert!(after.0 > before.0);
+    assert!(
+        after.1 - before.1 > after.2 - before.2,
+        "{before:?} -> {after:?}"
+    );
+    for name in ["busy", "idle"] {
+        call(
+            "pod_delete",
+            json!({"namespace":"metrics", "name":name, "grace_seconds":0}),
+        );
+    }
+}
