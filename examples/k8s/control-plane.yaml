@@ -1,0 +1,30 @@
+name: k8s
+volumes:
+  data:
+    config: {user.owner: astra-k0.3}
+services:
+  k3s:
+    image: docker:rancher/k3s:v1.37.3-k3s1
+    labels: {owner: astra-k0.3}
+    mem_limit: 2GiB
+    command:
+      - /bin/k3s
+      - server
+      - --disable-agent
+      - --disable=traefik,servicelb,local-storage,metrics-server,coredns
+      # The API server can reach the virtual kubelet directly on the org bridge.
+      - --egress-selector-mode=disabled
+      - --tls-san=k3s.k8s
+      - --write-kubeconfig=/var/lib/rancher/k3s/admin.yaml
+    volumes:
+      - data:/var/lib/rancher/k3s
+    ports:
+      - "127.0.0.1:6443:6443"
+    healthcheck:
+      test: [CMD, /bin/kubectl, --kubeconfig=/var/lib/rancher/k3s/admin.yaml, get, --raw=/readyz]
+      interval: 15s
+      timeout: 5s
+      start_period: 90s
+    deploy:
+      replicas: 1
+      update_config: {order: stop-first}
