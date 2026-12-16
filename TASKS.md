@@ -583,8 +583,9 @@ notes, and add one line to the K8s log when you stop.
   `instance_exec`, non-interactive for now. Pods with more than one app
   container get a Failed status, with an event saying why. **Verify:**
   `go test ./...` in a sandbox, against a fake isb HTTP server covering
-  create, status sync, delete and logs; `go vet` clean; a container image
-  builds.
+  create, status sync, delete and logs; `go vet` clean; a static binary builds
+  (`CGO_ENABLED=0`). A Dockerfile is included; K0.5 builds the image with
+  isb's `build_run` on isb-test.
 - [ ] K0.5 End to end on isb-test (after K0.2 to K0.4 are merged): deploy
   K0.3 plus isb-vk in org `k8s-test`. Then: an nginx Deployment scales from
   1 to 3 and rolls to a new image; `kubectl logs` and `kubectl exec` work;
