@@ -145,6 +145,13 @@ func (p *provider) GetPodStatus(ctx context.Context, ns, name string) (*v1.PodSt
 }
 
 func (r status) podStatus(pod *v1.Pod) v1.PodStatus {
+	if len(pod.Spec.Containers) == 1 && len(pod.Spec.InitContainers) > 0 {
+		return r.withInitStatus(pod)
+	}
+	return r.appStatus(pod)
+}
+
+func (r status) appStatus(pod *v1.Pod) v1.PodStatus {
 	s := v1.PodStatus{Phase: r.Phase, Message: r.Message, PodIP: r.IP}
 	if r.IP != "" {
 		s.PodIPs = []v1.PodIP{{IP: r.IP}}

@@ -27,7 +27,9 @@ func imageRef(image string) string {
 }
 
 type spec struct {
-	DNSSearch []string `json:"dns_search,omitempty"`
+	Init      []initSpec  `json:"init_containers,omitempty"`
+	EmptyDirs []podVolume `json:"empty_dirs,omitempty"`
+	DNSSearch []string    `json:"dns_search,omitempty"`
 	probes
 	Image        string            `json:"image"`
 	Entrypoint   []string          `json:"entrypoint,omitempty"`
@@ -51,8 +53,8 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 	switch {
 	case len(p.Containers) != 1:
 		return spec{}, fmt.Errorf("isb requires exactly one app container, got %d", len(p.Containers))
-	case len(p.InitContainers) > 0 || len(p.EphemeralContainers) > 0:
-		return spec{}, errors.New("isb does not support init or ephemeral containers")
+	case len(p.EphemeralContainers) > 0:
+		return spec{}, errors.New("isb does not support ephemeral containers")
 	case p.HostNetwork || p.HostPID || p.HostIPC:
 		return spec{}, errors.New("isb does not support hostNetwork, hostPID or hostIPC")
 	}
@@ -100,7 +102,7 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 	default:
 		return spec{}, fmt.Errorf("unsupported restartPolicy %q", p.RestartPolicy)
 	}
-	return s, nil
+	return services.withInit(pod, s)
 }
 
 func validateEnv(pod *v1.Pod) error {

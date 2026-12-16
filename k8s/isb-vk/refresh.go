@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"regexp"
 	"slices"
 	"sync"
@@ -110,7 +111,7 @@ func (p *provider) applySpec(ctx context.Context, pod *v1.Pod, s spec) error {
 			}
 		}
 	}
-	if err != nil && (len(s.Files) > 0 || len(s.Env) > 0) {
+	if err != nil && (len(s.Init) > 0 || len(s.Files) > 0 || len(s.Env) > 0) {
 		return errors.New("pod_apply failed for pod with files or environment")
 	}
 	return err
@@ -121,7 +122,7 @@ func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.
 	// VK starts the pod and source informers concurrently. An unsynced
 	// cache could permanently omit optional values from the environment.
 	c := pod.Spec.Containers[0]
-	if (len(c.EnvFrom) > 0 || len(c.Env) > 0 || len(c.VolumeMounts) > 0) && !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
+	if (len(s.Init) > 0 || len(c.EnvFrom) > 0 || len(c.Env) > 0 || len(c.VolumeMounts) > 0) && !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
 		return ctx.Err()
 	}
 	if err := m.resolveEnv(pod, s.Env); err != nil {
@@ -129,7 +130,10 @@ func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.
 	}
 	s.Entrypoint = expandArgs(s.Entrypoint, s.Env)
 	s.Command = expandArgs(s.Command, s.Env)
-	if len(pod.Spec.Containers[0].VolumeMounts) == 0 {
+	if err := m.resolveInit(pod, &s); err != nil {
+		return err
+	}
+	if len(s.Init) == 0 && len(pod.Spec.Containers[0].VolumeMounts) == 0 {
 		if err := p.applySpec(ctx, pod, s); err != nil {
 			return err
 		}
@@ -161,14 +165,19 @@ func (p *provider) refresh(ctx context.Context, key types.NamespacedName) error 
 	}
 	state := value.(*mountedPod)
 	next := state.current
+	next.Init = slices.Clone(next.Init)
 	if err := state.render(ctx, &next); err != nil {
 		return err
 	}
-	if !slices.Equal(next.Files, state.current.Files) {
-		if err := p.applySpec(ctx, state.pod.DeepCopy(), next); err != nil {
+	if !reflect.DeepEqual(next, state.current) || p.advanceInit(key) {
+		copy := state.pod.DeepCopy()
+		if err := p.applySpec(ctx, copy, next); err != nil {
 			return err
 		}
 		state.current = next
+		if len(next.Init) > 0 {
+			p.updateInit(key, copy)
+		}
 	}
 	for _, t := range state.tokens {
 		m.queue.AddAfter(key, time.Until(t.refresh))

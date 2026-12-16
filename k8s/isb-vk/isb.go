@@ -57,6 +57,8 @@ func (c client) call(ctx context.Context, tool string, args, out any) error {
 }
 
 type status struct {
+	Initializing                           bool     `json:"initializing"`
+	Init                                   []status `json:"init_statuses"`
 	Name, Namespace, Instance, IP, Message string
 	UID                                    types.UID
 	Phase                                  v1.PodPhase
