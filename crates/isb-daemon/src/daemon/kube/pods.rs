@@ -475,25 +475,87 @@ struct Logs {
     namespace: Option<String>,
     tail: Option<usize>,
     since: Option<String>,
+    #[serde(default)]
+    timestamps: bool,
+    #[serde(default)]
+    previous: bool,
+    #[serde(default)]
+    follow: bool,
+    cursor: Option<u64>,
+    run: Option<String>,
 }
 
 fn logs(client: &Client, a: Logs) -> Result<Value> {
     let instance = target(&a.name, a.namespace.as_deref())?;
     let _lock = lock(client, &instance)?;
-    if !matches(
-        &client.get(&path(&instance))?,
-        &a.name,
-        a.namespace.as_deref(),
-    ) {
+    let raw = client.get(&path(&instance))?;
+    if !matches(&raw, &a.name, a.namespace.as_deref()) {
         return Err(Error::NotFound(format!("pod {}", a.name)));
     }
-    let sb = Sandbox::get(client, &instance)?;
+    let run = format!(
+        "{}:{}:{}",
+        raw["config"][UID], raw["created_at"], raw["last_used_at"]
+    );
+    if a.run.as_ref().is_some_and(|prior| prior != &run) {
+        return Ok(json!({"lines":[],"done":true}));
+    }
     let cutoff = a.since.as_deref().map(since_cutoff).transpose()?;
-    let tail = a.tail.unwrap_or(200).min(5000);
-    let text = supervise::logs(&sb, "", true, read_lines(cutoff, tail))?;
-    let mut lines = BTreeMap::from([(instance.clone(), text)]);
-    window_logs(&mut lines, cutoff, tail);
-    Ok(json!({"lines": lines[&instance].lines().collect::<Vec<_>>()}))
+    let (_, end) = client.console_since(&instance, u64::MAX)?;
+    let chunks = crate::client::console::pod_chunks(
+        client.project_name(),
+        &instance,
+        &run,
+        a.previous,
+        a.cursor.unwrap_or(0),
+    )?;
+    if a.previous && chunks.is_empty() {
+        return Err(Error::NotFound("no previous pod logs retained".into()));
+    }
+    let mut lines = Vec::new();
+    let mut partial = Vec::new();
+    let mut at = 0;
+    let done = a.previous || raw["status"] != "Running";
+    for (time, data) in chunks {
+        for part in data.split_inclusive(|b| *b == b'\n') {
+            if partial.is_empty() {
+                at = time;
+            }
+            partial.extend_from_slice(part);
+            if partial.ends_with(b"\n") {
+                lines.push((at, std::mem::take(&mut partial)));
+            }
+        }
+    }
+    if !partial.is_empty() && (!a.follow || done) {
+        lines.push((at, std::mem::take(&mut partial)));
+    }
+    let tail = if a.cursor.is_some() {
+        usize::MAX
+    } else {
+        a.tail.unwrap_or(5000).min(5000)
+    };
+    let skip = lines.len().saturating_sub(tail);
+    let lines = lines
+        .into_iter()
+        .skip(skip)
+        .filter(|(t, _)| cutoff.is_none_or(|c| *t * 1000 >= c))
+        .map(|(t, line)| {
+            let text = String::from_utf8_lossy(&line);
+            let text = text.trim_end_matches(['\r', '\n']);
+            if a.timestamps {
+                format!("{} {text}", crate::cron::rfc3339(t))
+            } else {
+                text.to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut out = json!({"lines":lines});
+    if a.follow {
+        out["cursor"] = json!(end.saturating_sub(partial.len() as u64));
+        out["run"] = json!(run);
+        out["done"] = json!(done);
+    }
+    Ok(out)
 }
 
 fn call(
@@ -574,7 +636,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
             "pod_logs",
             "Read a pod's main process stdout and stderr by instance or namespace and pod name.",
             obj(
-                json!({"name":string,"namespace":string,"tail":{"type":"integer","minimum":0},"since":string}),
+                json!({"name":string,"namespace":string,"tail":{"type":"integer","minimum":0},"since":string,"follow":{"type":"boolean"},"previous":{"type":"boolean"},"timestamps":{"type":"boolean"}}),
                 &["name"],
             ),
         ),

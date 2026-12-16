@@ -54,6 +54,16 @@ CREATE TABLE IF NOT EXISTS chunks (
     at       INTEGER NOT NULL,
     PRIMARY KEY (project, instance, pos)
 );
+CREATE TABLE IF NOT EXISTS chunk_times (
+    project TEXT NOT NULL, instance TEXT NOT NULL, pos INTEGER NOT NULL,
+    collected INTEGER NOT NULL, run TEXT, PRIMARY KEY(project, instance, pos)
+);
+CREATE TRIGGER IF NOT EXISTS chunk_insert AFTER INSERT ON chunks BEGIN
+    INSERT INTO chunk_times(project,instance,pos,collected) VALUES(NEW.project,NEW.instance,NEW.pos,NEW.at);
+END;
+CREATE TRIGGER IF NOT EXISTS chunk_delete AFTER DELETE ON chunks BEGIN
+    DELETE FROM chunk_times WHERE project=OLD.project AND instance=OLD.instance AND pos=OLD.pos;
+END;
 ";
 
 fn db_err(what: &str, e: rusqlite::Error) -> Error {
@@ -224,6 +234,48 @@ fn prune(tx: &Transaction, now: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Immutable collection times, unlike `chunks.at` which tracks recent reads.
+/// Mark unassigned chunks once, when the pod's current run is known.
+pub fn pod_chunks(
+    project: &str,
+    instance: &str,
+    run: &str,
+    previous: bool,
+    pos: u64,
+) -> Result<Vec<(i64, Vec<u8>)>> {
+    let mut conn = open()?;
+    chunks(&mut conn, project, instance, run, previous, pos).map_err(|e| db_err("pod chunks", e))
+}
+fn chunks(
+    conn: &mut Connection,
+    project: &str,
+    instance: &str,
+    run: &str,
+    previous: bool,
+    pos: u64,
+) -> rusqlite::Result<Vec<(i64, Vec<u8>)>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "UPDATE chunk_times SET run=?3 WHERE project=?1 AND instance=?2 AND run IS NULL",
+        params![project, instance, run],
+    )?;
+    let selected = if previous {
+        tx.query_row("SELECT run FROM chunk_times WHERE project=?1 AND instance=?2 AND run!=?3 ORDER BY pos DESC LIMIT 1",params![project,instance,run],|r|r.get::<_,String>(0)).optional()?
+    } else {
+        Some(run.to_owned())
+    };
+    let mut st=tx.prepare("SELECT coalesce(t.collected,c.at),substr(c.data,max(1,?3-c.pos+1)) FROM chunks c LEFT JOIN chunk_times t USING(project,instance,pos)
+        WHERE c.project=?1 AND c.instance=?2 AND c.pos+length(c.data)>?3 AND coalesce(t.run,?4)=?5 ORDER BY c.pos")?;
+    let rows = st
+        .query_map(params![project, instance, pos, run, selected], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(st);
+    tx.commit()?;
+    Ok(rows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +297,30 @@ mod tests {
         since(&tx, "p", inst, pos).unwrap()
     }
 
+    #[test]
+    fn pod_runs_keep_collection_times_and_offsets() {
+        let (_d, mut c) = db();
+        add(&mut c, "web", b"one", false, 1);
+        assert_eq!(
+            chunks(&mut c, "p", "web", "a", false, 0).unwrap(),
+            vec![(1, b"one".to_vec())]
+        );
+        add(&mut c, "web", b"", false, 5);
+        add(&mut c, "web", b"two", false, 6);
+        assert_eq!(
+            chunks(&mut c, "p", "web", "b", true, 0).unwrap(),
+            vec![(1, b"one".to_vec())]
+        );
+        assert_eq!(
+            chunks(&mut c, "p", "web", "b", false, 3).unwrap(),
+            vec![(6, b"two".to_vec())]
+        );
+        assert!(
+            chunks(&mut c, "p", "web", "b", false, 6)
+                .unwrap()
+                .is_empty()
+        );
+    }
     #[test]
     fn readers_share_the_log() {
         let (_d, mut c) = db();

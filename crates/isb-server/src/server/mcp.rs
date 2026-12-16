@@ -20,6 +20,7 @@ mod ambient;
 mod downscope;
 mod modern;
 mod origin;
+mod rest;
 mod skills;
 pub use ambient::ambient_ok;
 pub use origin::origin;
@@ -588,38 +589,6 @@ impl Endpoint {
         Response::json(200, &json!({"tools": tools}))
     }
 
-    /// `POST /api/v1/tools/<name>` with the arguments as the JSON body:
-    /// `{"result": ...}` on success, `{"error", "message", "data"}` with a
-    /// matching status otherwise.
-    fn rest_call(&self, req: &Request, name: &str, scope: Option<&crate::org::OrgId>) -> Response {
-        if req.method != "POST" {
-            return Response::text(405, "method not allowed").header("Allow", "POST");
-        }
-        self.rest_run(req, name, scope)
-    }
-
-    fn rest_run(&self, req: &Request, name: &str, scope: Option<&crate::org::OrgId>) -> Response {
-        let caller = match self.authenticate_in(req, scope) {
-            Ok(c) => c,
-            Err(r) => return r,
-        };
-        let args: Value = if req.body.is_empty() {
-            json!({})
-        } else {
-            match serde_json::from_slice(&req.body) {
-                Ok(v @ Value::Object(_)) => v,
-                Ok(_) => return rest_error(400, "invalid", "the body must be a JSON object"),
-                Err(e) => return rest_error(400, "invalid", &format!("bad JSON: {e}")),
-            }
-        };
-        let origin = origin(req, &caller, false);
-        match self.call_audited(name, args, &caller, scope, &origin) {
-            Some(Ok(v)) => Response::json(200, &json!({"result": v})),
-            Some(Err(e)) => error_response(&e),
-            None => rest_error(404, "not_found", &format!("unknown tool: {name}")),
-        }
-    }
-
     /// Admit and run a tool, telling the audit hook how it went. `None`
     /// when this listener does not offer the tool.
     fn call_audited(
@@ -1176,6 +1145,9 @@ struct AuditedPty {
 }
 
 impl super::terminal::Pty for AuditedPty {
+    fn eof(&mut self) {
+        self.inner.eof();
+    }
     fn input(&mut self, data: &[u8]) -> crate::Result<()> {
         self.inner.input(data)
     }
