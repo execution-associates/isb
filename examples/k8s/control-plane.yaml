@@ -3,6 +3,13 @@ volumes:
   data:
     config: {user.owner: astra-k0.3}
 services:
+  vip:
+    image: registry:isb-vip:pending
+    command: [/isb-vip, serve]
+    mem_limit: 256MiB
+    deploy:
+      replicas: 1
+      update_config: {order: stop-first}
   k3s:
     image: docker:rancher/k3s:v1.37.3-k3s1
     labels: {owner: astra-k0.3}
@@ -14,8 +21,9 @@ services:
       - --disable=traefik,servicelb,local-storage,metrics-server,coredns
       # The API server can reach the virtual kubelet directly on the org bridge.
       - --egress-selector-mode=disabled
-      # Resolve admission webhooks to pod endpoints on the org bridge.
-      - --kube-apiserver-arg=enable-aggregator-routing=true
+      # Upper /26 reserved on this org bridge before the first deployment.
+      - --service-cidr=10.11.12.192/26
+      - --cluster-dns=10.11.12.202
       - --tls-san=k3s.k8s
       - --write-kubeconfig=/var/lib/rancher/k3s/admin.yaml
     volumes:

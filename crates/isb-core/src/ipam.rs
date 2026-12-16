@@ -49,6 +49,7 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(60);
 pub struct Subnet {
     gateway: Ipv4Addr,
     prefix: u8,
+    reserve_vips: bool,
 }
 
 impl Subnet {
@@ -68,6 +69,10 @@ impl Subnet {
         Some(Subnet {
             gateway: ip.trim().parse().ok()?,
             prefix,
+            reserve_vips: prefix == 24
+                && net["config"]["user.isb.vip.owner"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
         })
     }
 
@@ -79,11 +84,20 @@ impl Subnet {
         u32::from(ip) & self.mask() == u32::from(self.gateway) & self.mask()
     }
 
+    /// The upper /26 of a bridge opted into Kubernetes Service addresses.
+    pub fn reserved_vip(&self, ip: Ipv4Addr) -> bool {
+        self.reserve_vips && self.contains(ip) && ip.octets()[3] >= 192
+    }
+
     /// An address an instance may take: in the subnet, and neither its
     /// network, broadcast nor gateway address.
     fn assignable(&self, ip: Ipv4Addr) -> bool {
         let host = u32::from(ip) & !self.mask();
-        self.contains(ip) && ip != self.gateway && host != 0 && host != !self.mask()
+        self.contains(ip)
+            && !self.reserved_vip(ip)
+            && ip != self.gateway
+            && host != 0
+            && host != !self.mask()
     }
 
     /// A free address, searched from a point `seed` picks, so two callers
@@ -321,7 +335,11 @@ pub fn plan(
         let ip = match (c.running, c.addrs.as_slice()) {
             // Its own address, unless another instance holds it too (a
             // conflict, reported above): pinning it would keep it.
-            (true, [a]) if held.get(a).is_some_and(|h| h.len() == 1) => Some(*a),
+            (true, [a])
+                if !subnet.reserved_vip(*a) && held.get(a).is_some_and(|h| h.len() == 1) =>
+            {
+                Some(*a)
+            }
             // Starting (no address yet), or sharing one: the next pass.
             (true, _) => None,
             (false, _) => {

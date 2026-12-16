@@ -1,7 +1,39 @@
 # Agentless K3s on isb
 
-From the repository root on an isb host with the `k8s-test` org, deploy
-and check readiness.
+## Reserve the Service range before deploying
+
+Use a new `k8s-test` org with an empty managed IPv4 /24 bridge and
+`.1` gateway. Create the node's member API token first. Use its public
+ID for `node_id` below. Keep the bearer value private. On the isb host,
+set `bridge` to the org's Incus network name and check its gateway.
+
+```sh
+incus network get "$bridge" ipv4.address
+# For gateway 10.11.12.1/24, with no existing leases or NIC pins
+incus network set "$bridge" ipv4.dhcp.ranges=10.11.12.2-10.11.12.191 \
+  user.isb.vip.owner="token:${node_id:?}"
+```
+
+Substitute your bridge prefix throughout, including `--service-cidr` and
+`--cluster-dns` in `control-plane.yaml` and `ISB_URL` in `isb-vk.yaml`.
+The owner setting reserves .192/26 in isb's pin allocator. K3s allocates
+62 addresses (.193 through .254) including the stable API at .193:443.
+Start with a fresh K3s data volume. Existing clusters require a planned
+migration because their allocated Service addresses and certificates refer
+to the original CIDR. Keep the default K3s pod CIDR separate from the bridge.
+
+Build `examples/k8s/Dockerfile.vip` with the repository root as context into
+the org registry as `isb-vip:pending`. The single `vip` service runs isb's
+TCP balancer inside its own unprivileged container. It needs permission to
+add addresses to its own eth0. It exposes no management port. isb-vk sends
+ready endpoints through `service_vip_set` and replays every 30 seconds.
+Headless names resolve directly to ready endpoints. UDP and SCTP forwarding
+are unsupported. Service routing begins when isb-vk connects to K3s at
+`k3s.k8s:6443` and publishes the first snapshot.
+
+## Deploy and check readiness
+
+From the repository root on the isb host, run the following commands.
 
 ```sh
 isb --org k8s-test stack deploy k8s -f examples/k8s/control-plane.yaml
