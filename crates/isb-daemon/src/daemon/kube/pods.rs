@@ -485,6 +485,8 @@ struct Logs {
     run: Option<String>,
 }
 
+mod output;
+
 fn logs(client: &Client, a: Logs) -> Result<Value> {
     let instance = target(&a.name, a.namespace.as_deref())?;
     let _lock = lock(client, &instance)?;
@@ -501,61 +503,26 @@ fn logs(client: &Client, a: Logs) -> Result<Value> {
     }
     let cutoff = a.since.as_deref().map(since_cutoff).transpose()?;
     let (_, end) = client.console_since(&instance, u64::MAX)?;
-    let chunks = crate::client::console::pod_chunks(
-        client.project_name(),
-        &instance,
-        &run,
-        a.previous,
-        a.cursor.unwrap_or(0),
-    )?;
-    if a.previous && chunks.is_empty() {
-        return Err(Error::NotFound("no previous pod logs retained".into()));
-    }
-    let mut lines = Vec::new();
-    let mut partial = Vec::new();
-    let mut at = 0;
-    let done = a.previous || raw["status"] != "Running";
-    for (time, data) in chunks {
-        for part in data.split_inclusive(|b| *b == b'\n') {
-            if partial.is_empty() {
-                at = time;
-            }
-            partial.extend_from_slice(part);
-            if partial.ends_with(b"\n") {
-                lines.push((at, std::mem::take(&mut partial)));
-            }
-        }
-    }
-    if !partial.is_empty() && (!a.follow || done) {
-        lines.push((at, std::mem::take(&mut partial)));
-    }
-    let tail = if a.cursor.is_some() {
-        usize::MAX
-    } else {
-        a.tail.unwrap_or(5000).min(5000)
+    let chunks = |previous| {
+        crate::client::console::pod_chunks(
+            client.project_name(),
+            &instance,
+            &run,
+            previous,
+            a.cursor.unwrap_or(0),
+            end,
+        )
     };
-    let skip = lines.len().saturating_sub(tail);
-    let lines = lines
-        .into_iter()
-        .skip(skip)
-        .filter(|(t, _)| cutoff.is_none_or(|c| *t * 1000 >= c))
-        .map(|(t, line)| {
-            let text = String::from_utf8_lossy(&line);
-            let text = text.trim_end_matches(['\r', '\n']);
-            if a.timestamps {
-                format!("{} {text}", crate::cron::rfc3339(t))
-            } else {
-                text.to_owned()
-            }
-        })
-        .collect::<Vec<_>>();
-    let mut out = json!({"lines":lines});
-    if a.follow {
-        out["cursor"] = json!(end.saturating_sub(partial.len() as u64));
-        out["run"] = json!(run);
-        out["done"] = json!(done);
+    let done = a.previous || raw["status"] != "Running";
+    let mut output = output::Output::read(chunks(false)?, a.follow && !done, a.cursor.is_some());
+    if a.previous && !output.previous() {
+        let previous = chunks(true)?;
+        if previous.is_empty() {
+            return Err(Error::NotFound("no previous pod logs retained".into()));
+        }
+        output = output::Output::read(previous, false, false);
     }
-    Ok(out)
+    Ok(output.page(&a, run, end, done, cutoff))
 }
 
 fn call(

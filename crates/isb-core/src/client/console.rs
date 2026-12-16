@@ -242,9 +242,11 @@ pub fn pod_chunks(
     run: &str,
     previous: bool,
     pos: u64,
+    end: u64,
 ) -> Result<Vec<(i64, Vec<u8>)>> {
     let mut conn = open()?;
-    chunks(&mut conn, project, instance, run, previous, pos).map_err(|e| db_err("pod chunks", e))
+    chunks(&mut conn, project, instance, run, previous, pos, end)
+        .map_err(|e| db_err("pod chunks", e))
 }
 fn chunks(
     conn: &mut Connection,
@@ -253,6 +255,7 @@ fn chunks(
     run: &str,
     previous: bool,
     pos: u64,
+    end: u64,
 ) -> rusqlite::Result<Vec<(i64, Vec<u8>)>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -265,7 +268,7 @@ fn chunks(
         Some(run.to_owned())
     };
     let mut st=tx.prepare("SELECT coalesce(t.collected,c.at),substr(c.data,max(1,?3-c.pos+1)) FROM chunks c LEFT JOIN chunk_times t USING(project,instance,pos)
-        WHERE c.project=?1 AND c.instance=?2 AND c.pos+length(c.data)>?3 AND coalesce(t.run,?4)=?5 ORDER BY c.pos")?;
+        WHERE c.project=?1 AND c.instance=?2 AND c.pos<?6 AND c.pos+length(c.data)>?3 AND coalesce(t.run,?4)=?5 ORDER BY c.pos")?;
     let rows = st
         .query_map(
             params![
@@ -273,7 +276,8 @@ fn chunks(
                 instance,
                 pos.min(i64::MAX as u64) as i64,
                 run,
-                selected
+                selected,
+                end.min(i64::MAX as u64) as i64
             ],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?
@@ -309,21 +313,21 @@ mod tests {
         let (_d, mut c) = db();
         add(&mut c, "web", b"one", false, 1);
         assert_eq!(
-            chunks(&mut c, "p", "web", "a", false, 0).unwrap(),
+            chunks(&mut c, "p", "web", "a", false, 0, 6).unwrap(),
             vec![(1, b"one".to_vec())]
         );
         add(&mut c, "web", b"", false, 5);
         add(&mut c, "web", b"two", false, 6);
         assert_eq!(
-            chunks(&mut c, "p", "web", "b", true, 0).unwrap(),
+            chunks(&mut c, "p", "web", "b", true, 0, 6).unwrap(),
             vec![(1, b"one".to_vec())]
         );
         assert_eq!(
-            chunks(&mut c, "p", "web", "b", false, 3).unwrap(),
+            chunks(&mut c, "p", "web", "b", false, 3, 6).unwrap(),
             vec![(6, b"two".to_vec())]
         );
         assert!(
-            chunks(&mut c, "p", "web", "b", false, 6)
+            chunks(&mut c, "p", "web", "b", false, 6, 6)
                 .unwrap()
                 .is_empty()
         );
