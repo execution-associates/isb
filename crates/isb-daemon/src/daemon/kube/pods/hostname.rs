@@ -47,6 +47,7 @@ pub(super) fn install_init(
     policy: &str,
     args: &str,
     host: Option<&str>,
+    mount_args: &str,
 ) -> Result<()> {
     let raw = client.get(&path(name))?;
     let config = &raw["config"];
@@ -87,7 +88,7 @@ pub(super) fn install_init(
     patch.insert("oci.uid".into(), "0".into());
     patch.insert(
         "oci.entrypoint".into(),
-        format!("{INIT} {prefix}--uid {uid} {policy} {command}{args}"),
+        format!("{INIT} {prefix}{mount_args}--uid {uid} {policy} {command}{args}"),
     );
     client.mutate(
         "PATCH",
@@ -100,7 +101,14 @@ pub(super) fn install_init(
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(super) fn install_init(_: &Client, _: &str, _: &str, _: &str, _: Option<&str>) -> Result<()> {
+pub(super) fn install_init(
+    _: &Client,
+    _: &str,
+    _: &str,
+    _: &str,
+    _: Option<&str>,
+    _: &str,
+) -> Result<()> {
     Err(Error::invalid("pod supervision requires a Linux daemon"))
 }
 

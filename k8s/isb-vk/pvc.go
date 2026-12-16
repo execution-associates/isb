@@ -33,6 +33,7 @@ type podVolume struct {
 	Name     string `json:"name"`
 	Path     string `json:"path"`
 	ReadOnly bool   `json:"read_only,omitempty"`
+	FSGroup  *int64 `json:"fs_group,omitempty"`
 }
 
 // A PVC name can be reused. Verify both binding directions and the immutable
@@ -53,7 +54,11 @@ func (v *projection) mountClaim(ctx context.Context, claim *v1.PersistentVolumeC
 	if err != nil || !ownedPV(pv) || pv.Status.Phase != v1.VolumeBound || pv.Spec.ClaimRef.Namespace != ns || pv.Spec.ClaimRef.Name != c.Name || pv.Spec.ClaimRef.UID != c.UID {
 		return podVolume{}, fmt.Errorf("no matching isb volume for claim %s/%s", ns, c.Name)
 	}
-	return podVolume{pv.Name, path.Clean(m.MountPath), m.ReadOnly || claim.ReadOnly || pv.Spec.CSI.ReadOnly}, nil
+	mount := podVolume{Name: pv.Name, Path: path.Clean(m.MountPath), ReadOnly: m.ReadOnly || claim.ReadOnly || pv.Spec.CSI.ReadOnly}
+	if sc := v.pod.Spec.SecurityContext; sc != nil && !mount.ReadOnly {
+		mount.FSGroup = sc.FSGroup
+	}
+	return mount, nil
 }
 
 type provisioner struct {

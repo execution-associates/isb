@@ -3,6 +3,8 @@
 // daemon restart. A single fixed-size pwrite publishes each transition.
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <sys/stat.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -14,6 +16,36 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t child, stopping;
+// Apply Kubernetes group access to the mount root only. Keep existing data
+// modes intact (notably PostgreSQL's private PGDATA directory).
+static int volume_group(const char *group, const char *path) {
+    char *end;
+    unsigned long gid = strtoul(group, &end, 10);
+    if (!*group || *end || gid >= UINT_MAX)
+        return -1;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || fchown(fd, (uid_t)-1, (gid_t)gid) ||
+        fchmod(fd, (st.st_mode & 0777) | 02770))
+        return -1;
+    close(fd);
+    gid_t supplemental = (gid_t)gid;
+    return setgroups(1, &supplemental);
+}
+
+// Keep the projected directory private to this stage even when /run is a
+// pod-wide emptyDir. Never copy credentials into the shared volume.
+static int service_account(void) {
+    const char *dirs[] = {"/var/run/secrets", "/var/run/secrets/kubernetes.io",
+                          "/var/run/secrets/kubernetes.io/serviceaccount"};
+    for (unsigned i = 0; i < sizeof dirs / sizeof *dirs; i++) {
+        struct stat st;
+        if ((mkdir(dirs[i], 0755) && errno != EEXIST) || lstat(dirs[i], &st) || !S_ISDIR(st.st_mode))
+            return -1;
+    }
+    return mount("/etc/isb/serviceaccount", dirs[2], NULL, MS_BIND, NULL);
+}
+
 
 // Incus names the UTS namespace after the instance. Set the short
 // hostname before the app starts, then drop to its configured uid.
@@ -82,6 +114,26 @@ int main(int argc, char **argv) {
         }
         argv += 2;
         argc -= 2;
+    }
+    while (argc >= 6) {
+        int consumed;
+        if (!strcmp(argv[1], "--fs-group")) {
+            if (volume_group(argv[2], argv[3])) {
+                perror("pod-init: volume group");
+                return 125;
+            }
+            consumed = 3;
+        } else if (!strcmp(argv[1], "--service-account")) {
+            if (service_account()) {
+                perror("pod-init: service account");
+                return 125;
+            }
+            consumed = 1;
+        } else {
+            break;
+        }
+        argc -= consumed;
+        argv += consumed;
     }
     if (argc < 5 || strcmp(argv[1], "--uid"))
         return 125;

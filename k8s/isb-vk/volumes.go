@@ -288,7 +288,7 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 					continue
 				}
 				if sharedEmptyDir(v.pod, vol.Name) {
-					s.EmptyDirs = append(s.EmptyDirs, podVolume{vol.Name, dir.Path, m.ReadOnly})
+					s.EmptyDirs = append(s.EmptyDirs, podVolume{Name: vol.Name, Path: dir.Path, ReadOnly: m.ReadOnly})
 					continue
 				}
 				dir.Mode = 0777

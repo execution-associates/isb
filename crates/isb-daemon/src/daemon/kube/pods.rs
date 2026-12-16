@@ -3,6 +3,7 @@
 pub mod exposure;
 mod hostname;
 mod metrics;
+mod mounts;
 mod probes;
 mod stages;
 mod vip;
@@ -182,6 +183,8 @@ struct Spec {
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Mount {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fs_group: Option<u32>,
     name: String,
     path: String,
     #[serde(default)]
@@ -443,13 +446,14 @@ fn apply_stage(
             .or_default()
             .insert("size".into(), sandboxes::SANDBOX_ROOT_SIZE.into());
     }
-    let uploads = a
+    let mut uploads = a
         .spec
         .dirs
         .iter()
         .map(Directory::decode)
         .chain(a.spec.files.iter().map(File::decode))
         .collect::<Result<Vec<_>>>()?;
+    let mount_args = a.spec.prepare_mounts(&mut uploads)?;
     let mut desired = sandbox::resolve(&client, &spec, &Default::default(), Path::new("/"))?;
     if !desired.image.is_oci() {
         return Err(Error::invalid("a pod needs an OCI image"));
@@ -519,7 +523,7 @@ fn apply_stage(
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
-        create(&client, desired, uploads, policy, &a.spec, host)?;
+        create(&client, desired, uploads, policy, &a.spec, host, mount_args)?;
     }
     let raw = client.get(&path(&instance))?;
     workers.observe(&client, &SandboxInfo::from_api(&raw))?;
@@ -558,6 +562,7 @@ fn create(
     policy: &'static str,
     spec: &Spec,
     host: Option<String>,
+    mount_args: String,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     if spec.prefer_cached {
@@ -572,7 +577,7 @@ fn create(
     desired.before_start = Some(plan::BeforeStart(Arc::new(move |client, name| {
         seen.store(true, Ordering::Release);
         deliver(client, name, &uploads)?;
-        hostname::install_init(client, name, policy, &args, host.as_deref())
+        hostname::install_init(client, name, policy, &args, host.as_deref(), &mount_args)
     })));
     let plan = sandbox::plan_desired(client, &desired, Default::default())?;
     if !plan
@@ -897,7 +902,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
         "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
         "volumes":{"type":"array", "items":{"type":"object", "required":["name","path"], "additionalProperties":false,
-            "properties":{"name":string,"path":string,"read_only":{"type":"boolean"}}}},
+            "properties":{"name":string,"path":string,"read_only":{"type":"boolean"},"fs_group":{"type":"integer","minimum":0}}}},
         "dirs":{"type":"array", "items":{"type":"object", "required":["path","mode"], "properties":{"path":string,"mode":scalar}}},
         "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
@@ -1054,6 +1059,7 @@ mod tests {
         assert!(v.external && v.volume.nocopy && !v.read_only && v.pool.is_none());
         for (key, value) in [
             ("read_only", json!(true)),
+            ("fs_group", json!(26)),
             ("name", json!("other")),
             ("path", json!("/other")),
         ] {

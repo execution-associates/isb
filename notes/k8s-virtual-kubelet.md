@@ -114,6 +114,8 @@ whole CPUs and decimal bytes respectively.
   - `healthcheck`: isb's compose shape
   - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
   - `volumes`: optional `[{name, path, read_only?}]`. Each name must already exist as a custom volume in the caller’s org project and pool. Mount at an absolute guest directory without seeding from the image. `read_only` defaults to false. Pod deletion detaches the volume and preserves the data.
+    Optional `fs_group` on a writable volume sets the group and group access
+    on its root, with setgid for new children. It does not rewrite existing files.
   - `startup`, `readiness`, `liveness`: optional independent probes, mutually
     exclusive with `healthcheck`. Each has exactly one of `exec` (argv),
     `http_get` (`{port, path, scheme, headers}` with optional path `/`, scheme
