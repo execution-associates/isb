@@ -609,7 +609,7 @@ notes, and add one line to the K8s log when you stop.
 
 ### Phase 1: charts whose pods talk to each other
 
-- [ ] K1.0 isb bug: deploying a stack replica from a shell-less OCI image
+- [~] (astra-k1.0) K1.0 isb bug: deploying a stack replica from a shell-less OCI image
   (`gcr.io/distroless/static-debian13:nonroot`) fails with `Broken pipe`
   during replica setup. Find the step, which probably assumes `/bin/sh` in
   the guest, and make it work without a shell. Then drop BusyBox from
@@ -618,14 +618,14 @@ notes, and add one line to the K8s log when you stop.
   way to wait for the certificate (isb-vk can wait for the file itself).
   **Verify:** an integration test deploys a distroless image as a stack
   replica and as a pod, and `scripts/check.sh` passes.
-- [ ] K1.1 Pod exit codes. A finished pod reports its real exit code and
+- [~] (astra-k1.1) K1.1 Pod exit codes. A finished pod reports its real exit code and
   `Succeeded` or `Failed`, not `Unknown`. Find where incus or LXC keeps an
   OCI init's exit status, or make isb record it. `restartPolicy` behaviour
   must match Kubernetes (`Never`, `OnFailure`, `Always`). Files:
   `kube/pods.rs`, and isb-vk `provider.go` status mapping only.
   **Verify:** integration tests cover a pod that exits 0, one that exits 3,
   and one with `OnFailure` that restarts and then succeeds.
-- [ ] K1.2 Cluster DNS. Pods resolve `<svc>.<ns>.svc.cluster.local`,
+- [~] (astra-k1.2) K1.2 Cluster DNS. Pods resolve `<svc>.<ns>.svc.cluster.local`,
   `<svc>.<ns>` and `<svc>` (in their namespace), and
   `<pod>.<svc>.<ns>.svc.cluster.local` for headless Services with
   `subdomain`. Unknown `cluster.local` names get NXDOMAIN at once.
@@ -641,7 +641,7 @@ notes, and add one line to the K8s log when you stop.
 
   **Verify:** unit tests, plus an integration test where one pod resolves
   another's Service name.
-- [ ] K1.3 Volumes, env and ServiceAccounts (isb-vk `spec.go`, a new
+- [~] (astra-k1.3) K1.3 Volumes, env and ServiceAccounts (isb-vk `spec.go`, a new
   `volumes.go`; isb only if the contract needs it):
   - configMap, secret and projected volumes become `files`, re-applied when
     the source object changes;
@@ -654,7 +654,7 @@ notes, and add one line to the K8s log when you stop.
 
   Remove these from the refusal list.
   **Verify:** unit tests against a fake API server and a fake isb.
-- [ ] K1.4 Probes and resources (isb-vk `spec.go` probe and resource
+- [~] (astra-k1.4) K1.4 Probes and resources (isb-vk `spec.go` probe and resource
   mapping, isb healthcheck only if needed). Readiness, liveness and
   startup probes map onto isb healthchecks for exec, httpGet and
   tcpSocket. httpGet and tcpSocket must work in shell-less images, so isb
@@ -662,7 +662,7 @@ notes, and add one line to the K8s log when you stop.
   as before. The pod's Ready condition follows readiness.
   **Verify:** unit tests, plus an integration test where a failing
   liveness probe restarts the instance.
-- [ ] K1.5 Streams (isb-vk `streams.go`). Interactive `exec` and `attach`
+- [~] (astra-k1.5) K1.5 Streams (isb-vk `streams.go`). Interactive `exec` and `attach`
   with stdin and TTY go over isb's terminal websocket. `port-forward`
   dials the pod IP from isb-vk. `logs --follow`, `--previous` and
   `--timestamps` work, with isb support where needed.
@@ -724,6 +724,7 @@ notes, and add one line to the K8s log when you stop.
 - 2026-12-16: K0.4 (astra-k0.4, 298a906) passed fake HTTP tests, vet and static build in dev-base. K0.5 needs the kubelet serving keypair, client CA, API server client CN and node IP.
 - 2026-12-16: K0.2 merged (fd1f127): `scripts/check.sh` passed, and in a throwaway org an nginx pod went Running with an IP, had files rewritten in place, served logs and was deleted twice. Release binary for K0.5 kept at `~/scratch/isb-k8s/isb` (sha256 ad77cb1c…). Stopped pods without an incus exit code report Unknown.
 - 2026-12-16: K0.5 merged (8068381): in the preview VM, node `isb` went Ready; an nginx Deployment scaled 1 to 3, rolled 1.27 to 1.28 with every instance replaced, served `kubectl logs` and `exec` (`nginx/1.28.3`), and left no pod instances after deletion (`examples/k8s/smoke.sh`). Create-to-Running took 18 to 39 s over 6 samples. Fixes: isb-vk reports Pending while a cold `pod_apply` outlasts VK's 1-minute grace, and picks a live instance for logs and exec while old pods terminate. Found: isb failed with `Broken pipe` setting up a replica from the shell-less distroless image, so isb-vk's image carries BusyBox. The API server's kubelet client CN is `system:apiserver`. Lasso restarted three times during the run, cutting Astra off each time. The stacks `k8s` and `vk` stay up in the preview VM.
+- 2026-12-16: phases 1 to 3 broken into tasks; K1.0 to K1.5 handed to Astra agents in parallel.
 
 ## Log
 
