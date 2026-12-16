@@ -27,7 +27,8 @@ func imageRef(image string) string {
 }
 
 type spec struct {
-	DNSSearch  []string          `json:"dns_search,omitempty"`
+	DNSSearch []string `json:"dns_search,omitempty"`
+	probes
 	Image      string            `json:"image"`
 	Entrypoint []string          `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command,omitempty"`
@@ -56,9 +57,6 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 		return spec{}, err
 	}
 	c := p.Containers[0]
-	if c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil {
-		return spec{}, errors.New("isb does not support Kubernetes probes")
-	}
 	s := spec{Image: imageRef(c.Image), Entrypoint: c.Command, Command: c.Args, WorkingDir: c.WorkingDir, Labels: pod.Labels, Env: services.env(pod), DNSSearch: []string{pod.Namespace + "." + clusterSuffix, clusterSuffix, "cluster.local"}}
 	var uid *int64
 	if p.SecurityContext != nil {
@@ -84,12 +82,8 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 		}
 		s.Env[e.Name] = e.Value
 	}
-	// Quantity.Value rounds up to the whole CPUs that isb allocates.
-	if cpu := c.Resources.Limits.Cpu(); cpu.Sign() > 0 {
-		s.CPUs = strconv.FormatInt(cpu.Value(), 10)
-	}
-	if mem := c.Resources.Limits.Memory(); mem.Sign() > 0 {
-		s.Memory = strconv.FormatInt(mem.Value(), 10)
+	if err := s.configure(c, &p); err != nil {
+		return spec{}, err
 	}
 	switch p.RestartPolicy {
 	case v1.RestartPolicyAlways, "":

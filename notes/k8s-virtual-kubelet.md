@@ -63,7 +63,7 @@ Operators run as pods and talk to the API like anywhere else.
 | Pod (one app container) | one instance from the OCI image, new kind `pod` |
 | `command` / `args` / `env` / `workingDir` / `runAsUser` | `entrypoint` / `command` / `environment` / `working_dir` / `user` |
 | requests / limits | `cpus` / `mem_limit`; Node capacity = org quota |
-| readiness / liveness / startup probes | isb healthcheck (already readiness then liveness), exec/http/tcp |
+| readiness / liveness / startup probes | independent pod probes, exec/http/tcp |
 | `restartPolicy` | isb supervision, restarts counted into `containerStatuses` |
 | init containers | run in order as short-lived instances sharing the pod's volumes, before the main one |
 | `emptyDir` | instance-local directory (or a volume deleted with the pod) |
@@ -110,6 +110,17 @@ whole CPUs and decimal bytes respectively.
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
   - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
+  - `startup`, `readiness`, `liveness`: optional independent probes, mutually
+    exclusive with `healthcheck`. Each has exactly one of `exec` (argv),
+    `http_get` (`{port, path, scheme, headers}` with optional path `/`, scheme
+    `HTTP` or `HTTPS`, and header pairs), or `tcp_socket` (port number).
+    The daemon connects directly to the pod IP, with no host override or
+    redirect following. HTTPS requires a trusted certificate for the IP.
+    Integer `initial_delay_seconds`, `period_seconds`, `timeout_seconds`,
+    `failure_threshold`, `success_threshold` default to 0, 10, 1, 3, 1.
+    Only readiness permits more than one consecutive success. Startup gates
+    both other probes. Consecutive startup or liveness failures restart
+    the instance (stop for `restart: no`). Readiness never restarts it.
   - `files`: `[{path, mode, content_b64}]`, written before start
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
@@ -134,7 +145,9 @@ not an error.
 
 - `phase` is one of `Pending`, `Running`, `Succeeded`, `Failed` or
   `Unknown`.
-- `ready` follows the healthcheck. Without one, it means "running".
+- `ready` requires a running instance, successful startup and passing
+  readiness when configured. A compose `healthcheck` supplies readiness
+  for clients using that field.
 
 - `started_at` is integer Unix seconds. `restarts` and `exit_code` are integers.
   A terminal pod reports the main process's exit code.
