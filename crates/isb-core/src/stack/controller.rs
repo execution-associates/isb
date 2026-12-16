@@ -1780,7 +1780,7 @@ impl Worker {
 
     /// Secrets and the app's unit, after a boot or on creation.
     fn setup(&self, def: &StackDef, sb: &Sandbox, spec: &SandboxSpec, oci: bool) -> Result<()> {
-        // Always read the current values from the store.
+        // Read from the store now, never from the definition.
         let keys = spec.secret_keys();
         let values = if keys.is_empty() {
             BTreeMap::new()
@@ -1880,6 +1880,7 @@ impl Worker {
             None
         };
         let inner = self.inner.clone();
+        // Acquire before a stop-first retire so the old instance serves while we wait.
         let held = &mut |p: f64| self.held(&format!("slot {slot}"), p);
         let Some(permit) = inner.gate.acquire(&self.shared.stop, held) else {
             return Err(Error::OperationFailed {

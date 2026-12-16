@@ -550,6 +550,7 @@ fn distroless_stack_and_pod() {
     if !enabled() {
         return;
     }
+    let corefile = ".:1053 {\n    whoami\n}\n";
     let image = "oci:registry.k8s.io/coredns/coredns:v1.12.0";
     let client = test_org_client(&Client::new());
     let s = SecretStack::new("minimal");
@@ -560,10 +561,10 @@ services:
   dns:
     image: {image}
     user: '65532'
-    command: [/coredns, -dns.port, '1053']
+    command: [/coredns, -conf, /run/secrets/tok]
     secrets: [{{source: tok, uid: 65532, mode: '0400'}}]"
         ),
-        &[("tok", "one")],
+        &[("tok", corefile)],
     );
     let check = |name: &str| {
         assert!(
@@ -575,7 +576,7 @@ services:
         assert!(client.read_file(name, "/bin/sh").unwrap().is_none());
         assert_eq!(
             client.read_file(name, "/run/secrets/tok").unwrap().unwrap(),
-            b"one"
+            corefile.as_bytes()
         );
         eprintln!("{name}: distroless, file delivered");
     };
@@ -589,8 +590,8 @@ services:
         .unwrap();
     let result = (apply.handler)(json!({
         "org":common::test_org(), "name":"dns", "namespace":"demo", "uid":"distroless",
-        "spec":{"image":image, "user":"65532", "entrypoint":["/coredns"], "command":["-dns.port", "1053"],
-            "files":[{"path":"/run/secrets/tok", "mode":420, "content_b64":"b25l"}]}
+        "spec":{"image":image, "user":"65532", "entrypoint":["/coredns"], "command":["-conf", "/run/secrets/tok"],
+            "files":[{"path":"/run/secrets/tok", "mode":420, "content_b64":isb::rpc::b64_encode(corefile.as_bytes())}]}
     }), &Caller::Local {uid:None}).unwrap();
     let pod = &result["pods"][0];
     assert_eq!(pod["phase"], "Running", "{pod}");
