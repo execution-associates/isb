@@ -33,6 +33,8 @@ pub(super) struct Probe {
     timeout_seconds: u32,
     failure_threshold: u32,
     success_threshold: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    termination_grace_period_seconds: Option<u32>,
 }
 impl Default for Probe {
     fn default() -> Self {
@@ -45,6 +47,7 @@ impl Default for Probe {
             timeout_seconds: 1,
             failure_threshold: 3,
             success_threshold: 1,
+            termination_grace_period_seconds: None,
         }
     }
 }
@@ -54,6 +57,9 @@ impl Probe {
             || self.timeout_seconds == 0
             || self.failure_threshold == 0
             || self.success_threshold == 0
+            || self
+                .termination_grace_period_seconds
+                .is_some_and(|s| readiness || s == 0)
             || (!readiness && self.success_threshold != 1)
         {
             return Err(Error::invalid(
@@ -349,7 +355,13 @@ fn poll(
     false
 }
 
-fn restart(w: &Weak<Worker>, sb: &Sandbox, process: u64, restart: bool) -> Result<()> {
+fn restart(
+    w: &Weak<Worker>,
+    sb: &Sandbox,
+    process: u64,
+    restart: bool,
+    probe: &Probe,
+) -> Result<()> {
     let _lock = lock(sb.client(), sb.name())?;
     let Some(worker) = w.upgrade() else {
         return Ok(());
@@ -359,7 +371,12 @@ fn restart(w: &Weak<Worker>, sb: &Sandbox, process: u64, restart: bool) -> Resul
     }
     worker.ready.store(false, Ordering::Release);
     worker.pid.store(0, Ordering::Release);
-    sb.stop(true, Duration::ZERO)?;
+    if let Some(seconds) = probe.termination_grace_period_seconds {
+        let _ = sb.stop(false, Duration::from_secs(seconds.into()));
+    }
+    if probe.termination_grace_period_seconds.is_none() || pid(&state(sb)?) == process {
+        sb.stop(true, Duration::ZERO)?;
+    }
     if restart {
         sb.start()?;
     }
@@ -379,7 +396,7 @@ fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks, target: &Targe
         worker.ready.store(false, Ordering::Release);
         worker.pid.store(process, Ordering::Release);
         drop(worker);
-        if checks
+        let failed = if checks
             .startup
             .as_ref()
             .is_none_or(|p| poll(w, sb, process, p, Role::Startup, target))
@@ -396,8 +413,11 @@ fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks, target: &Targe
             }
             let Some(p) = &checks.liveness else { continue };
             poll(w, sb, process, p, Role::Liveness, target);
-        }
-        if let Err(e) = restart(w, sb, process, checks.restart) {
+            p
+        } else {
+            checks.startup.as_ref().unwrap()
+        };
+        if let Err(e) = restart(w, sb, process, checks.restart, failed) {
             eprintln!("pod {} probe restart failed: {e}", sb.name());
         }
         last = 0;
@@ -523,6 +543,16 @@ mod tests {
                 Some(false)
             ]
         );
+    }
+    #[test]
+    fn termination_grace_only_for_restart_probes() {
+        let mut p: Probe =
+            serde_json::from_value(json!({"tcp_socket":8000,"termination_grace_period_seconds":5}))
+                .unwrap();
+        assert!(p.validate(false).is_ok());
+        assert!(p.validate(true).is_err());
+        p.termination_grace_period_seconds = Some(0);
+        assert!(p.validate(false).is_err());
     }
     #[test]
     fn reject_invalid_actions_and_thresholds() {

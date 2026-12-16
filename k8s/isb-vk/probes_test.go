@@ -64,3 +64,19 @@ func TestUnsupportedPodResources(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestProbeTerminationGrace(t *testing.T) {
+	grace := int64(5)
+	p := &v1.Probe{ProbeHandler: v1.ProbeHandler{TCPSocket: &v1.TCPSocketAction{Port: intstr.FromInt32(8000)}}, TerminationGracePeriodSeconds: &grace}
+	got, err := translateProbe(p, nil, false)
+	if err != nil || got.Grace != 5 {
+		t.Fatalf("liveness grace: %+v, %v", got, err)
+	}
+	if _, err := translateProbe(p, nil, true); err == nil {
+		t.Fatal("accepted readiness grace")
+	}
+	grace = 0
+	if _, err := translateProbe(p, nil, false); err == nil {
+		t.Fatal("accepted zero grace")
+	}
+}

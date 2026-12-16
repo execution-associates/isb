@@ -282,6 +282,11 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 			}
 			dir := podDir{path.Clean(m.MountPath), 0755}
 			if vol.EmptyDir != nil {
+				// Incus supplies a private tmpfs here at boot. Never project files
+				// into /dev or mount a persistent disk over shared memory.
+				if dir.Path == "/dev/shm" && vol.EmptyDir.Medium == v1.StorageMediumMemory && vol.EmptyDir.SizeLimit == nil && !m.ReadOnly {
+					continue
+				}
 				if sharedEmptyDir(v.pod, vol.Name) {
 					s.EmptyDirs = append(s.EmptyDirs, podVolume{vol.Name, dir.Path, m.ReadOnly})
 					continue
