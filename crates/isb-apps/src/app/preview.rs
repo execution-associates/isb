@@ -1384,10 +1384,10 @@ impl super::Apps {
                             break;
                         }
                         Err(e) if e.is_not_found() => break,
-                        Err(e) if started.elapsed() > Duration::from_secs(180) => {
-                            return Err(Error::invalid(format!("volume {v}: {e}")));
+                        Err(e) if crate::volume::retry_delete(&e, started) => {
+                            std::thread::sleep(Duration::from_secs(2))
                         }
-                        Err(_) => std::thread::sleep(Duration::from_secs(2)),
+                        Err(e) => return Err(Error::invalid(format!("volume {v}: {e}"))),
                     }
                 }
             }

@@ -1306,7 +1306,10 @@ impl Worker {
         if self.template.as_ref().is_none_or(|(r, _)| *r != rev) {
             let mut s = instance_spec(def, &self.service, &spec, 1, &rev)?;
             s.name = Some(instance_name(&self.stack, &self.service, 1, "0000")?);
-            let d = crate::sandbox::resolve(self.client(), &s, &def.file.volumes, &def.base_dir)?;
+            // Only `Sandbox::like` reads it: no volume lookups, which can fail
+            // (a volume on two pools) and must not stop maintenance here.
+            let host = crate::sandbox::host_facts(self.client())?;
+            let d = crate::plan::resolve(&s, &def.file.volumes, &host, &def.base_dir)?;
             self.template = Some((rev.clone(), d));
         }
         self.set_routes(&spec);

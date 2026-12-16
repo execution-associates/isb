@@ -183,6 +183,14 @@ pub fn remove_existing(
     remove(client, &pool, name)
 }
 
+/// Whether to retry a delete that failed with `e`, first tried at
+/// `started`: only a refusal because an instance still uses the volume
+/// ([`remove`]'s, or incus' own), which goes away with the instance, and
+/// for at most 3 minutes. Anything else (a volume on two pools) is final.
+pub fn retry_delete(e: &Error, started: std::time::Instant) -> bool {
+    e.to_string().contains("in use") && started.elapsed() < Duration::from_secs(180)
+}
+
 /// Create if missing. Returns true if this call created it.
 pub fn ensure(client: &Client, pool: &str, name: &str, config: &Props) -> Result<bool> {
     if get(client, pool, name)?.is_some() {
