@@ -133,3 +133,19 @@ func TestServiceWatch(t *testing.T) {
 	}
 	wait()
 }
+
+func TestServiceWithoutReadyTCPBackends(t *testing.T) {
+	svc, es := servicePair("default", "kubernetes", "10.0.0.7", 443, 6443)
+	svc.Spec.Ports = append(svc.Spec.Ports, v1.ServicePort{Name: "dns", Port: 53, Protocol: v1.ProtocolUDP})
+	es.Ports[0].Protocol = new(v1.ProtocolUDP)
+	for _, slicesIn := range [][]any{nil, {es}} {
+		view := snapshot([]any{svc}, slicesIn)
+		if view.api["KUBERNETES_SERVICE_HOST"] != "10.0.0.194" || view.api["KUBERNETES_SERVICE_PORT"] != "443" || !slices.Equal(view.records["kubernetes.default.svc.cluster.local"], []string{"10.0.0.194"}) {
+			t.Fatalf("unstable API links or DNS: %+v", view)
+		}
+		ports := view.vips[0].Ports
+		if len(ports) != 1 || ports[0].Port != 443 || ports[0].Backends == nil || len(ports[0].Backends) != 0 {
+			t.Fatalf("expected empty TCP listener, got %+v", ports)
+		}
+	}
+}

@@ -538,9 +538,6 @@ pub fn pin_for_create(client: &Client, mut body: Value) -> Result<(Value, Option
     let Some(network) = nic["network"].as_str().map(String::from) else {
         return Ok((body, None));
     };
-    if !nic["ipv4.address"].is_null() {
-        return Ok((body, None));
-    }
     let path = format!("/1.0/networks/{}", encode_segment(&network));
     let Some(subnet) = client
         .get_opt(&path)?
@@ -549,6 +546,14 @@ pub fn pin_for_create(client: &Client, mut body: Value) -> Result<(Value, Option
     else {
         return Ok((body, None));
     };
+    if let Some(explicit) = nic["ipv4.address"].as_str() {
+        if explicit.parse().is_ok_and(|ip| subnet.reserved_vip(ip)) {
+            return Err(Error::invalid(format!(
+                "{explicit} is reserved for Kubernetes Services on {network}"
+            )));
+        }
+        return Ok((body, None));
+    }
     let name = body["name"].as_str().unwrap_or_default().to_string();
     let held = holders(&claims(&list(client)?, &network, &subnet));
     let ip = {
