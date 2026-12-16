@@ -19,6 +19,7 @@ import (
 // deletion so a delayed token renewal cannot recreate a deleted instance.
 type volumeManager struct {
 	sources
+	synced []cache.InformerSynced
 	locks  keymutex.KeyMutex
 	queue  workqueue.TypedRateLimitingInterface[types.NamespacedName]
 	active sync.Map // NamespacedName -> *mountedPod
@@ -37,6 +38,7 @@ func (p *provider) watchVolumes(ctx context.Context, cfg *node.PodControllerConf
 	m.queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[types.NamespacedName]())
 	context.AfterFunc(ctx, m.queue.ShutDown)
 	for secret, informer := range map[bool]cache.SharedIndexInformer{false: cfg.ConfigMapInformer.Informer(), true: cfg.SecretInformer.Informer()} {
+		m.synced = append(m.synced, informer.HasSynced)
 		changed := func(obj any) {
 			key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
 			if err != nil {
@@ -106,11 +108,20 @@ func (p *provider) applySpec(ctx context.Context, pod *v1.Pod, s spec) error {
 
 func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.Pod, s spec) error {
 	m := &p.volumes
+	// VK starts the pod and source informers concurrently. An unsynced
+	// cache could permanently omit optional values from the environment.
+	if !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
+		return ctx.Err()
+	}
 	if err := m.resolveEnv(pod, s.Env); err != nil {
 		return err
 	}
 	if len(pod.Spec.Containers[0].VolumeMounts) == 0 {
-		return p.applySpec(ctx, pod, s)
+		if err := p.applySpec(ctx, pod, s); err != nil {
+			return err
+		}
+		m.active.Delete(key)
+		return nil
 	}
 	state := &mountedPod{projection: projection{sources: m.sources, pod: pod.DeepCopy(), tokens: map[tokenKey]token{}}}
 	if err := state.render(ctx, &s); err != nil {

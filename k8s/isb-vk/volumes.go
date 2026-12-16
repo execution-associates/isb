@@ -198,7 +198,7 @@ func (v *projection) request(ctx context.Context, t *v1.ServiceAccountTokenProje
 		sa = "default"
 	}
 	result, err := v.accounts.ServiceAccounts(p.Namespace).CreateToken(ctx, sa, req, metav1.CreateOptions{})
-	if err != nil || result.Status.Token == "" || !result.Status.ExpirationTimestamp.After(now) {
+	if err != nil || result == nil || result.Status.Token == "" || !result.Status.ExpirationTimestamp.After(now) {
 		return "", errors.New("cannot obtain pod ServiceAccount token")
 	}
 	lifetime := min(result.Status.ExpirationTimestamp.Sub(now), time.Duration(key.seconds)*time.Second)

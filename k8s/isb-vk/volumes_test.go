@@ -195,3 +195,22 @@ func TestSecretErrorRedacted(t *testing.T) {
 		t.Fatal("unsafe apply error")
 	}
 }
+
+func TestOptionalAndRequiredSources(t *testing.T) {
+	p, ch := volumeProvider(t, fake.NewClientset())
+	pod := examplePod()
+	c := &pod.Spec.Containers[0]
+	ref := v1.LocalObjectReference{Name: "missing"}
+	c.EnvFrom = []v1.EnvFromSource{{ConfigMapRef: &v1.ConfigMapEnvSource{LocalObjectReference: ref, Optional: new(true)}}}
+	c.Env = []v1.EnvVar{{Name: "SKIPPED", ValueFrom: &v1.EnvVarSource{SecretKeyRef: &v1.SecretKeySelector{LocalObjectReference: ref, Key: "key", Optional: new(true)}}}}
+	if err := p.CreatePod(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if len(nextSpec(t, ch).Env) != 0 {
+		t.Fatal("optional values included")
+	}
+	c.Env[0].ValueFrom.SecretKeyRef.Optional = nil
+	if err := p.CreatePod(t.Context(), pod); err == nil {
+		t.Fatal("accepted missing required secret")
+	}
+}
