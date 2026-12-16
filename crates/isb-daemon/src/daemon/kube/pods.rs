@@ -141,6 +141,8 @@ struct Spec {
     healthcheck: Option<Healthcheck>,
     #[serde(default)]
     files: Vec<File>,
+    #[serde(default)]
+    dirs: Vec<Directory>,
     restart: Option<RestartMode>,
     #[serde(default)]
     labels: Map,
@@ -154,13 +156,20 @@ struct File {
     content_b64: String,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Directory {
+    path: String,
+    mode: Value,
+}
+
 struct Upload {
     path: String,
     mode: u32,
-    data: Vec<u8>,
+    data: Option<Vec<u8>>,
 }
 
-impl File {
+impl Directory {
     fn decode(&self) -> Result<Upload> {
         let path = files::clean_path(&self.path)?;
         if let Some(why) = files::refuse_path(&path, false, &[]) {
@@ -170,16 +179,36 @@ impl File {
             Some(m) if m <= 0o7777 => m as u32,
             _ => files::parse_mode(&self.mode)?,
         };
-        let data = crate::rpc::b64_decode(&self.content_b64)
-            .map_err(|e| Error::invalid(format!("decode {path}: {e}")))?;
-        Ok(Upload { path, mode, data })
+        Ok(Upload {
+            path,
+            mode,
+            data: None,
+        })
+    }
+}
+
+impl File {
+    fn decode(&self) -> Result<Upload> {
+        let mut upload = Directory {
+            path: self.path.clone(),
+            mode: self.mode.clone(),
+        }
+        .decode()?;
+        upload.data = Some(
+            crate::rpc::b64_decode(&self.content_b64)
+                .map_err(|_| Error::invalid(format!("invalid base64 for {}", upload.path)))?,
+        );
+        Ok(upload)
     }
 }
 
 fn deliver(client: &Client, instance: &str, uploads: &[Upload]) -> Result<()> {
     for f in uploads {
         files::make_parents(client, instance, &f.path, 0, 0)?;
-        client.push_file(instance, &f.path, &f.data, 0, 0, f.mode)?;
+        match &f.data {
+            Some(data) => client.push_file(instance, &f.path, data, 0, 0, f.mode)?,
+            None => client.make_dir(instance, &f.path, 0, 0, f.mode)?,
+        }
     }
     Ok(())
 }
@@ -241,9 +270,10 @@ fn apply(
     }
     let uploads = a
         .spec
-        .files
+        .dirs
         .iter()
-        .map(File::decode)
+        .map(Directory::decode)
+        .chain(a.spec.files.iter().map(File::decode))
         .collect::<Result<Vec<_>>>()?;
     let mut desired = sandbox::resolve(&client, &spec, &Default::default(), Path::new("/"))?;
     if !desired.image.is_oci() {
@@ -266,7 +296,7 @@ fn apply(
         Some(_) => return Err(Error::AlreadyExists(instance)),
     };
     let rev = a.spec.revision();
-    let files = hash(&serde_json::to_vec(&a.spec.files).unwrap());
+    let files = hash(&serde_json::to_vec(&(&a.spec.dirs, &a.spec.files)).unwrap());
     desired.config.extend([
         (KIND.into(), "pod".into()),
         (NAME.into(), a.name),
@@ -545,6 +575,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
         "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
+        "dirs":{"type":"array", "items":{"type":"object", "required":["path","mode"], "properties":{"path":string,"mode":scalar}}},
         "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
     }});
@@ -646,6 +677,18 @@ mod tests {
             assert_ne!(revision(base.clone()), revision(changed), "{key}");
         }
         let mut updated = base.clone();
+        updated["dirs"] = json!([{"path":"/scratch","mode":511}]);
+        let dir = args::<Spec>(updated.clone()).unwrap().dirs[0]
+            .decode()
+            .unwrap();
+        assert_eq!(dir.mode, 0o777);
+        assert!(dir.data.is_none());
+        assert!(
+            args::<Directory>(json!({"path":"/proc/x","mode":511}))
+                .unwrap()
+                .decode()
+                .is_err()
+        );
         updated["files"] = json!([{"path":"/tmp/test","mode":420,"content_b64":"eA=="}]);
         updated["labels"] = json!({"app":"web"});
         updated["cpus"] = json!("2");

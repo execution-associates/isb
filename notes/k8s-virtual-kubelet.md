@@ -108,6 +108,7 @@ whole CPUs and decimal bytes respectively.
   - `env`: a map
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
+  - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
   - `files`: `[{path, mode, content_b64}]`, written before start
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
