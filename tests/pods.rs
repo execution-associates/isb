@@ -106,5 +106,73 @@ fn nginx_pod() {
         eprintln!("pod_delete {deleted}");
     }
     assert!(Sandbox::get(&client, name).unwrap_err().is_not_found());
-    assert_eq!(call("pod_status", json!({})), json!({"pods":[]}));
+    assert_eq!(
+        call("pod_status", json!({"namespace":"demo", "name":"web"})),
+        json!({"pods":[]})
+    );
+}
+
+#[test]
+fn pod_service_dns() {
+    if !common::enabled() {
+        return;
+    }
+    let org = common::test_org();
+    let base = Client::new();
+    let client = isb::org::client(&base, &org);
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, base, None).unwrap();
+    let call = |tool: &str, mut args: Value| {
+        args["org"] = json!(org);
+        let t = registry.tools().iter().find(|t| t.name == tool).unwrap();
+        (t.handler)(args, &Caller::Local { uid: None }).unwrap_or_else(|e| panic!("{tool}: {e}"))
+    };
+    for name in ["backend", "client"] {
+        call(
+            "pod_apply",
+            json!({"name":name,"namespace":"demo","uid":name,"spec":{
+            "image":"docker:nginx:1.27", "dns_search":["demo.svc.cluster.local","svc.cluster.local","cluster.local"]}}),
+        );
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let ip = loop {
+        let status = call("pod_status", json!({"namespace":"demo","name":"backend"}));
+        if let Some(ip) = status["pods"][0]["ip"].as_str().filter(|ip| !ip.is_empty()) {
+            break ip.to_owned();
+        }
+        assert!(Instant::now() < deadline, "waiting for backend: {status}");
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    call(
+        "pod_dns_set",
+        json!({"records":{"web.demo.svc.cluster.local":[ip],"backend.web.demo.svc.cluster.local":[ip]}}),
+    );
+    let sb = Sandbox::get(&client, "pod-demo-client").unwrap();
+    for name in [
+        "web.demo.svc.cluster.local",
+        "web.demo",
+        "web",
+        "backend.web.demo.svc.cluster.local",
+    ] {
+        loop {
+            let out = sb.exec(["getent", "ahostsv4", name]).unwrap();
+            if out.stdout_text().split_whitespace().next() == Some(&ip) {
+                eprintln!("{name} -> {ip}");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{name}: {:?}",
+                client
+                    .read_file("pod-demo-client", "/etc/resolv.conf")
+                    .unwrap()
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    call("pod_dns_set", json!({"records":{}}));
+    for name in ["backend", "client"] {
+        call("pod_delete", json!({"namespace":"demo","name":name}));
+    }
 }

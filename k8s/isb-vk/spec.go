@@ -27,6 +27,7 @@ func imageRef(image string) string {
 }
 
 type spec struct {
+	DNSSearch  []string          `json:"dns_search,omitempty"`
 	Image      string            `json:"image"`
 	Entrypoint []string          `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command,omitempty"`
@@ -41,7 +42,7 @@ type spec struct {
 	Dirs       []podDir          `json:"dirs,omitempty"`
 }
 
-func translate(pod *v1.Pod) (spec, error) {
+func (services *services) translate(pod *v1.Pod) (spec, error) {
 	p := pod.Spec
 	switch {
 	case len(p.Containers) != 1:
@@ -58,7 +59,7 @@ func translate(pod *v1.Pod) (spec, error) {
 	if c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil {
 		return spec{}, errors.New("isb does not support Kubernetes probes")
 	}
-	s := spec{Image: imageRef(c.Image), Entrypoint: c.Command, Command: c.Args, WorkingDir: c.WorkingDir, Labels: pod.Labels, Env: map[string]string{}}
+	s := spec{Image: imageRef(c.Image), Entrypoint: c.Command, Command: c.Args, WorkingDir: c.WorkingDir, Labels: pod.Labels, Env: services.env(pod), DNSSearch: []string{pod.Namespace + "." + clusterSuffix, clusterSuffix, "cluster.local"}}
 	var uid *int64
 	if p.SecurityContext != nil {
 		uid = p.SecurityContext.RunAsUser

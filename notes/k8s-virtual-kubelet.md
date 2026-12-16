@@ -106,6 +106,7 @@ whole CPUs and decimal bytes respectively.
   - `image`: an isb image reference, such as `docker:nginx:1.27`
   - `entrypoint`, `command`: argv lists
   - `env`: a map
+  - `dns_search`: optional ordered list of DNS suffixes for the pod resolver
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
   - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
@@ -113,10 +114,16 @@ whole CPUs and decimal bytes respectively.
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
-  `user` or `working_dir` replaces the instance (same name, new
+  `user`, `dns_search` or `working_dir` replaces the instance (same name, new
   instance). A new pod UID also replaces the instance so emptyDir starts fresh.
   A changed `files` rewrites them in place and removes previously projected files omitted from the new list.
 - Response: `pod_status` for this pod.
+
+**`pod_dns_set`** (member). `{owner?, records}` replaces the caller’s entire
+set of `cluster.local` records. `records` maps each FQDN to an array of IP
+addresses. An empty map clears the set. `owner` defaults to the pod caller
+identity. Only org admins may specify another identity. A name held by
+another owner must be released before it can be claimed. Returns `{owner}`.
 
 **`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends
 SIGTERM, waits up to `grace_seconds` (default 30), then deletes the instance. Deleting a missing pod is
@@ -180,8 +187,8 @@ controller never touch `kind=pod`.
 dnsmasq must answer authoritatively for `cluster.local`, so unknown names
 get NXDOMAIN at once. Pods need the search path
 `<ns>.svc.cluster.local svc.cluster.local cluster.local`.
-Verify: how incus writes `resolv.conf` for OCI instances, and whether a
-per-instance search path is settable.
+Incus writes `/etc/resolv.conf` on OCI startup. `oci.dns.search` takes a
+comma-separated list and overrides search domains from DHCP.
 
 **ClusterIP.** Allocate VIPs from a reserved slice of the org bridge's
 subnet, and have isb's load balancer listen on them. Today it listens on
@@ -192,9 +199,12 @@ Interim option: every Service behaves as headless, so DNS returns the
 endpoint IPs. Most charts address Services by name, so this works until
 something connects to `spec.clusterIP` directly.
 
-**Service env vars.** isb-vk injects `<SVC>_SERVICE_HOST` and `_PORT`
-(`enableServiceLinks`) and `KUBERNETES_SERVICE_HOST`, pointing at the K3s
-server.
+**Service env vars.** `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`
+use the ready `default/kubernetes` endpoint and its API port. Unless
+`enableServiceLinks` is false, isb-vk also injects Docker-style links for
+Services in the pod namespace and the API server. Until VIPs are available,
+links use the first ready IP in lexical order and its endpoint port. Services
+without ready addresses have no links. Explicit container env takes precedence.
 
 **API server to pods.** Admission and conversion webhooks need the API
 server to reach the webhook's Service. Run kube-apiserver with

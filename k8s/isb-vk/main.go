@@ -68,7 +68,7 @@ func run(ctx context.Context) error {
 		cfg.Handler = keepZeroTail(mux)
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
-		return nil
+		return p.services.start(ctx, cfg.Client, p.client)
 	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error {
 		p.events = cfg.EventRecorder
 		return p.watchVolumes(ctx, cfg)

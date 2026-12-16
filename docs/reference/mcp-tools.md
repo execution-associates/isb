@@ -151,7 +151,8 @@ with `namespace`. The default deletion grace period is 30 seconds.
 
 | Tool | Who | Does |
 |---|---|---|
-| `pod_apply` | member | Create or reconcile `name`, `namespace`, `uid`, `spec`. Returns `pod_status` for the pod. Changes to `uid`, `image`, `entrypoint`, `command`, `env`, `user` or `working_dir` replace the instance. Changes to `files` are written in place. Omitted files from the previous apply are deleted. |
+| `pod_apply` | member | Create or reconcile `name`, `namespace`, `uid`, `spec`. Returns `pod_status` for the pod. Changes to `uid`, `image`, `entrypoint`, `command`, `env`, `user`, `dns_search` (an ordered list of suffixes) or `working_dir` replace the instance. Changes to `files` are written in place. Omitted files from the previous apply are deleted. |
+| `pod_dns_set` | member | Replace `records` (a map of `cluster.local` names to IP lists) for the caller. `{}` clears the set. Only admins can set another `owner`. |
 | `pod_delete` | member | Stop `name` with up to `grace_seconds` for shutdown, then delete it. A missing pod succeeds. |
 | `pod_status` | viewer | Filter by `name` and/or `namespace`. Returns `pods` with `name`, `namespace`, `uid`, `instance`, `phase`, `ready`, `ip`, `started_at`, `restarts`, `exit_code` and `message`. Readiness follows the healthcheck or, without one, the running state. |
 | `pod_logs` | viewer | Main process stdout and stderr for `name` as `lines`. Use `tail` (up to 5000 lines), `since` (duration or RFC 3339), `timestamps` (console collection time) and `previous` (last retained attempt). REST `follow` streams [events](http-api.md#pod-logs). |

@@ -46,6 +46,7 @@ pub(super) const SECRET_READS: &[&str] = &["instance_file_read"];
 /// Tools that change things or run code.
 pub(super) const WRITES: &[&str] = &[
     "pod_apply",
+    "pod_dns_set",
     "pod_delete",
     "app_exec",
     "stack_exec",

@@ -132,6 +132,8 @@ struct Spec {
     command: Option<Vec<String>>,
     #[serde(default)]
     env: Map,
+    #[serde(default)]
+    dns_search: Vec<String>,
     working_dir: Option<String>,
     #[serde(default, deserialize_with = "crate::flex::opt_string_or_null")]
     user: Option<String>,
@@ -257,7 +259,11 @@ impl Spec {
             &self.user,
             &self.working_dir,
         );
-        hash(&serde_json::to_vec(&immutable).unwrap())
+        if self.dns_search.is_empty() {
+            hash(&serde_json::to_vec(&immutable).unwrap())
+        } else {
+            hash(&serde_json::to_vec(&(immutable, &self.dns_search)).unwrap())
+        }
     }
 
     fn sandbox(&self, instance: &str) -> Result<SandboxSpec> {
@@ -312,6 +318,19 @@ fn apply(
     let mut desired = sandbox::resolve(&client, &spec, &Default::default(), Path::new("/"))?;
     if !desired.image.is_oci() {
         return Err(Error::invalid("a pod needs an OCI image"));
+    }
+    if !a.spec.dns_search.is_empty() {
+        if a.spec
+            .dns_search
+            .iter()
+            .any(|s| !crate::discovery::valid_dns_name(s))
+        {
+            return Err(Error::invalid("invalid pod DNS search domain"));
+        }
+        // Incus writes these on startup and ignores DHCP search domains.
+        desired
+            .config
+            .insert("oci.dns.search".into(), a.spec.dns_search.join(","));
     }
     let _lock = lock(&client, &instance)?;
     let old = client
@@ -596,6 +615,28 @@ fn logs(client: &Client, a: Logs) -> Result<Value> {
     Ok(output.page(&a, run, end, done, cutoff))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DnsSet {
+    owner: Option<String>,
+    records: BTreeMap<String, Vec<std::net::IpAddr>>,
+}
+
+fn dns_set(client: &Client, org: &OrgId, c: &Caller, a: DnsSet) -> Result<Value> {
+    let who = a.owner.unwrap_or_else(|| identity(c));
+    owner(&Map::from([(OWNER.into(), who.clone())]), org, c)?;
+    let _guard = NameLock::acquire(
+        client.project_name(),
+        "pod.dns",
+        Duration::from_secs(120),
+        &mut |_| {},
+    )?;
+    let dir = crate::discovery::org_dir(org);
+    let key = digest(&SHA256, who.as_bytes());
+    crate::discovery::publish_pods(&dir, key.as_ref().try_into().unwrap(), &a.records)?;
+    Ok(json!({"owner": who}))
+}
+
 fn call(
     base: &Client,
     audit: Option<&AuditLog>,
@@ -621,6 +662,7 @@ fn call(
             }
             apply(base, audit, &org, c, args(a)?)
         }
+        "pod_dns_set" => dns_set(&client, &org, c, args(a)?),
         "pod_delete" => delete(&client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
         "pod_status" => {
@@ -642,7 +684,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let map = json!({"type":"object", "additionalProperties":string});
     let scalar = json!({"type":["integer","string"]});
     let spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
-        "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map,
+        "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map, "dns_search":argv,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
         "dirs":{"type":"array", "items":{"type":"object", "required":["path","mode"], "properties":{"path":string,"mode":scalar}}},
@@ -656,6 +698,14 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
             obj(
                 json!({"name":string,"namespace":string,"uid":string,"spec":spec}),
                 &["name", "namespace", "uid", "spec"],
+            ),
+        ),
+        (
+            "pod_dns_set",
+            "Replace the owner's cluster.local records. Only an org admin may specify another owner.",
+            obj(
+                json!({"owner":string, "records":{"type":"object", "additionalProperties":argv}}),
+                &["records"],
             ),
         ),
         (
@@ -740,6 +790,7 @@ mod tests {
             ("command", json!(["sleep", "10"])),
             ("env", json!({"A":"a"})),
             ("user", json!("1000")),
+            ("dns_search", json!(["svc.cluster.local"])),
             ("working_dir", json!("/srv")),
         ] {
             let mut changed = base.clone();

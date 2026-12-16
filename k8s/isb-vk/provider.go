@@ -13,6 +13,7 @@ import (
 )
 
 type provider struct {
+	services services
 	client
 	events record.EventRecorder
 	// pod_status omits the original spec. Keep immutable snapshots for VK's
@@ -31,7 +32,7 @@ func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 	// GetPod so a failed apply is still retried.
 	p.creating.Store(key, copy)
 	defer p.creating.CompareAndDelete(key, copy)
-	s, err := translate(pod)
+	s, err := p.services.translate(pod)
 	if err != nil {
 		p.volumes.active.Delete(key)
 		copy.Status = v1.PodStatus{Phase: v1.PodFailed, Reason: "UnsupportedPod", Message: err.Error()}

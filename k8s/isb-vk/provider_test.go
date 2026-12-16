@@ -93,7 +93,7 @@ func TestLifecycle(t *testing.T) {
 	type call struct{ tool, body, result string }
 	lookup := call{"pod_status", query, running}
 	steps := []call{
-		{"pod_apply", `{"name":"web","namespace":"team","uid":"abc","spec":{"image":"docker:nginx:1.27","entrypoint":["/run"],"command":["a b"],"working_dir":"/srv","env":{"PORT":"80"},"restart":"on-failure","cpus":"1","mem_limit":"134217728"}}`, running},
+		{"pod_apply", `{"name":"web","namespace":"team","uid":"abc","spec":{"dns_search":["team.svc.cluster.local","svc.cluster.local","cluster.local"],"image":"docker:nginx:1.27","entrypoint":["/run"],"command":["a b"],"working_dir":"/srv","env":{"PORT":"80"},"restart":"on-failure","cpus":"1","mem_limit":"134217728"}}`, running},
 		lookup, {"pod_status", `{}`, running}, lookup,
 		{"pod_logs", `{"name":"pod-team-web","tail":2,"since":"10s"}`, `{"lines":["one","two"]}`}, lookup,
 		{"instance_exec", `{"name":"pod-team-web","argv":["echo","a b"]}`, `{"exit_code":3,"stdout":"out","stderr":"err","timed_out":false,"truncated":false}`}, lookup,
