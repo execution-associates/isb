@@ -406,7 +406,8 @@ network project. ACL names include a hash of the project and instance. Only
 the pod NIC on the org bridge gets the ACL. The org boundary ACL and
 `restricted.networks.access` stay in force. Bridge NICs lack OVN ACL groups
 and `@internal`/`@external` subjects. Incus admits established flows before
-ACL checks. Selectors depend on trusted source addresses on the shared
+ACL checks. Pod status uses the Incus pin. New pod NICs filter spoofed IPv4 sources.
+Other instances need trusted source addresses on the shared
 bridge. Policy is eventually consistent during startup and IP reuse.
 
 The host gateway (probes, host proxies), the `vk/node` replica (port-forward)

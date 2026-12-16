@@ -683,7 +683,12 @@ fn status(
     let state;
     if running {
         state = client.get(&format!("{}/state", path(&i.name)))?;
-        ip = crate::metrics::first_ip(&state);
+        // PodIP also identifies NetworkPolicy peers. Never publish a guest-selected alias.
+        ip = i
+            .devices
+            .get("eth0")
+            .and_then(|nic| nic.get("ipv4.address"))
+            .cloned();
         started = state["started_at"].as_str().or(started);
         if let Some(ok) = workers.ready(client, &i, state["pid"].as_u64().unwrap_or(0)) {
             ready = ok;

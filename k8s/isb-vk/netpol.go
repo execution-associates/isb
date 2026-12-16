@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log"
+	"maps"
 	"net/netip"
 	"slices"
 	"time"
@@ -48,8 +49,19 @@ func watchPolicies(ctx context.Context, k kubernetes.Interface, c client) error 
 		default:
 		}
 	}
+	// Readiness and probe updates do not change the selected peers.
+	update := func(old, next any) {
+		if a, ok := old.(*v1.Pod); ok {
+			b := next.(*v1.Pod)
+			if a.UID == b.UID && a.Spec.NodeName == b.Spec.NodeName && a.Status.PodIP == b.Status.PodIP &&
+				a.Status.Phase == b.Status.Phase && maps.Equal(a.Labels, b.Labels) {
+				return
+			}
+		}
+		enqueue(next)
+	}
 	for _, i := range []cache.SharedIndexInformer{pods, namespaces, policies} {
-		if _, err := i.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, obj any) { enqueue(obj) }, DeleteFunc: enqueue}); err != nil {
+		if _, err := i.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: update, DeleteFunc: enqueue}); err != nil {
 			return err
 		}
 	}
@@ -101,7 +113,7 @@ func policySnapshot(objects, namespaces, policies []any) []podACL {
 	for _, o := range objects {
 		p := o.(*v1.Pod)
 		ip, err := netip.ParseAddr(p.Status.PodIP)
-		if err == nil && ip.Is4() && !p.Spec.HostNetwork && p.Status.Phase != v1.PodSucceeded && p.Status.Phase != v1.PodFailed {
+		if p.Spec.NodeName == "isb" && err == nil && ip.Is4() && !p.Spec.HostNetwork && p.Status.Phase != v1.PodSucceeded && p.Status.Phase != v1.PodFailed {
 			view.pods[ip.String()] = p
 		}
 	}

@@ -75,7 +75,7 @@ func TestNetworkPolicyWatch(t *testing.T) {
 	ctx := t.Context()
 	target := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "demo", UID: "123"}, Spec: v1.PodSpec{NodeName: "isb"}}
 	ns := &v1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "outside"}}
-	peer := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "peer", Namespace: ns.Name}, Status: v1.PodStatus{PodIP: "10.2.3.4"}}
+	peer := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "peer", Namespace: ns.Name}, Spec: v1.PodSpec{NodeName: "isb"}, Status: v1.PodStatus{PodIP: "10.2.3.4"}}
 	policy := &netv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: "access", Namespace: "demo"}}
 	policy.Spec.Ingress = []netv1.NetworkPolicyIngressRule{{From: []netv1.NetworkPolicyPeer{{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"allow": "yes"}}}}}}
 	k := fake.NewSimpleClientset(target, ns, peer, policy)
