@@ -534,6 +534,73 @@ Finishing this workstream is isb **1.0.0** (Stephan, 2026-10-03), not another 0.
 - [x] (coolify-templates) Coolify's template catalog next to Dokploy's: `--format coolify` (a checkout of coollabsio/coolify, or its raw files at a URL, listed with GitHub's directory listing and a read of each header), a translator from a template's compose file (header comments to metadata and logo; `SERVICE_URL_*`/`SERVICE_FQDN_*` to domain variables on the declaring service, the generated `SERVICE_*` kinds to generated variables, `${VAR:-default}`/`:?` to inputs, inline `content:` to files; the same refusals and notes as Dokploy's, whose compose rules moved to `template/shared.rs`), the same report in the UI and CLI, a one-click "Fill in Coolify's catalog" in the catalogs dialog, docs (`guides/templates.md`, `guides/from-coolify.md`). Over all 386 files of `templates/compose`: 27 `# ignore: true`, 359 offered: 231 clean, 52 with notes, 76 refused (a volume shared by several services 22, the container socket 20, a one-shot job 11, `cap_add` 10, a host path 10); every deployable one plans. **Verified** on titan with a scratch daemon (own state dir, socket and loopback ports, an org `cooltest`, internal ACME): `coolify/umami` (Postgres, generated secrets, heartbeat 200), `coolify/searxng` (inline `settings.yml`: `format=json` answered, which the image refuses by default), `coolify/gotify` served through the ingress, then everything removed. Left: a relative-path health check (`extra/healthcheck`) is dropped with a note because isb runs health checks from `/` rather than the image's working directory; a volume shared by several services, one-shot init jobs and a dotted environment name are refused (isb has no equivalent).
 - [ ] Uptime follow-ups: a public status page per org (off by default); `isb monitor` CLI commands.
 
+## K8s node: K3s + isb Virtual Kubelet
+
+The design and the pod API contract are in `notes/k8s-virtual-kubelet.md`.
+Read both before starting a task. This workstream integrates on branch
+`how-feasible-is-it-hg4j`, not `platform` or `main`. Each task is done in a
+worktree branch of its own and handed back as commits on that branch.
+
+**This file is shared.** Every agent edits this one copy, at
+`/home/stephan/.lasso/checkouts/isb/how-feasible-is-it-hg4j/TASKS.md`, and
+not the copy in its own worktree. Change only your own task's line and its
+notes, and add one line to the K8s log when you stop.
+
+**Where things run:**
+
+- Builds and tests (cargo, go) run in an isb sandbox (`dev-base`, the
+  worktree bound in, never `$HOME` or the incus socket).
+- End-to-end runs go to the isb-test box (see Verification hosts), in an org
+  named `k8s-test`.
+- Nothing touches titan's own isb, its orgs or its stacks.
+
+### Phase 0: spike
+
+- [x] K0.1 Design and pod API contract (`notes/k8s-virtual-kubelet.md`).
+- [ ] K0.2 isb: the `pod` instance kind. Add the `pod_apply`, `pod_delete`,
+  `pod_status` and `pod_logs` daemon tools, exactly as the contract says.
+  `instance_exec` and the `instance_file_*` tools must accept pods. The
+  reaper, idle timeout and stack controller must skip `user.isb.kind=pod`.
+  Pods count in the org's quota, and `instance_list` shows `kind: pod`.
+  Update docs/reference/mcp-tools.md. **Verify:** `scripts/check.sh` passes
+  in the dev sandbox; unit tests cover naming, ownership and the replace
+  rule; an integration test (built in the sandbox, run on the host) applies
+  `docker:nginx:1.27`, sees Running with an IP, reads logs, deletes it.
+- [ ] K0.3 K3s control plane as an isb stack: `examples/k8s/control-plane.yaml`
+  runs `k3s server --disable-agent` (traefik, servicelb, local-storage and
+  metrics-server off) in an unprivileged container. 6443 is published, and
+  sqlite state lives on a named volume. **Verify:** on isb-test in org
+  `k8s-test`, `kubectl get --raw /readyz` returns `ok`, `kubectl get ns`
+  works, and the state survives a redeploy. If `--disable-agent` fails
+  there, record why, and switch to kube-apiserver +
+  kube-controller-manager + kube-scheduler on kine.
+- [ ] K0.4 isb-vk: a Go module under `k8s/isb-vk/`, built on
+  `github.com/virtual-kubelet/virtual-kubelet` (node package with
+  NodeController and PodController). It registers node `isb`, and the
+  provider maps single-container pods onto the contract's tools through
+  `$ISB_URL`, `$ISB_ORG` and `$ISB_TOKEN`. It implements
+  `GetContainerLogs` and `RunInContainer`, the latter over
+  `instance_exec`, non-interactive for now. Pods with more than one app
+  container get a Failed status, with an event saying why. **Verify:**
+  `go test ./...` in a sandbox, against a fake isb HTTP server covering
+  create, status sync, delete and logs; `go vet` clean; a container image
+  builds.
+- [ ] K0.5 End to end on isb-test (after K0.2 to K0.4 are merged): deploy
+  K0.3 plus isb-vk in org `k8s-test`. Then: an nginx Deployment scales from
+  1 to 3 and rolls to a new image; `kubectl logs` and `kubectl exec` work;
+  deleting the Deployment removes its instances. Record timings (pod create
+  to Running).
+
+### Phase 1 and later
+
+Phases 1 to 3 are in the note's phase table. They get broken into tasks
+here once K0.5 passes.
+
+### K8s log
+
+- 2026-12-16: design and contract written; K0.2 to K0.4 handed to Astra
+  agents.
+
 ## Log
 
 - 2026-10-03: P1.1 done (orgs isolate, verified by integration test

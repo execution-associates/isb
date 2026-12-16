@@ -1,0 +1,253 @@
+# isb as a Kubernetes node (K3s + Virtual Kubelet)
+
+Goal: `helm install` and operators work against an isb org, the way they
+would against K3s, for charts whose pods are ordinary Linux workloads.
+A real K3s control plane holds the Kubernetes API. isb registers as its
+only node and runs every scheduled pod as an incus instance.
+
+Scope is a design and a phase plan. Effort figures are judgment, not
+estimates from a spike.
+
+## Shape
+
+```text
+kubectl / helm / argocd
+        |
+   K3s server (control plane only, no containerd)   <- stack "k8s" in org ORG
+        |  watches pods with spec.nodeName=isb
+   isb-vk (Virtual Kubelet provider, Go)             <- same stack
+        |  isb serve API, org token
+   isb serve  ->  incus project isb-ORG  ->  one instance per pod
+```
+
+- **One cluster per org.** The org is isb's trust boundary, so it is the
+  cluster's too. Namespaces are a label on instances
+  (`user.isb.k8s.namespace`), not a second boundary.
+- **K3s server runs as an ordinary isb stack service** with
+  `k3s server --disable-agent --disable=traefik,servicelb,local-storage`.
+  Without an agent it is one Go binary and sqlite (kine), so it needs no
+  nesting and fits a restricted org's unprivileged container. 6443 is
+  published through isb's load balancer, or a domain behind Access.
+  Verify: `--disable-agent` is a hidden, experimental K3s flag. Fallback is
+  kube-apiserver + controller-manager + scheduler + kine run directly.
+- **isb-vk runs in the same stack**, so it can dial pod IPs on the org
+  bridge (needed for port-forward and probes), and talks to isb serve with
+  an org-scoped token. Everything it does is judged, audited and quota'd
+  like any other isb caller.
+
+### Why Go for isb-vk, not Rust
+
+Upstream `virtual-kubelet` supplies the parts that are tedious and
+protocol-heavy:
+
+- node registration
+- leases
+- pod status sync
+- the kubelet HTTPS API on :10250, which kube-apiserver still reaches over
+  SPDY for `exec`, `attach` and `port-forward`
+
+Rust has no mature SPDY server. The provider itself is small: create,
+update, delete, status, logs, exec, stats. isb-side work stays in Rust.
+
+## What K3s gives for free
+
+Deployments, ReplicaSets, StatefulSets, Jobs, CronJobs, DaemonSets (one node,
+so one pod each), HPA, RBAC, CRDs, admission webhooks, ServiceAccounts and
+TokenRequest, garbage collection, the scheduler, Helm's whole contract.
+Operators run as pods and talk to the API like anywhere else.
+
+## Mapping pods onto isb
+
+| Kubernetes | isb |
+|---|---|
+| Pod (one app container) | one instance from the OCI image, new kind `pod` |
+| `command` / `args` / `env` / `workingDir` / `runAsUser` | `entrypoint` / `command` / `environment` / `working_dir` / `user` |
+| requests / limits | `cpus` / `mem_limit`; Node capacity = org quota |
+| readiness / liveness / startup probes | isb healthcheck (already readiness then liveness), exec/http/tcp |
+| `restartPolicy` | isb supervision, restarts counted into `containerStatuses` |
+| init containers | run in order as short-lived instances sharing the pod's volumes, before the main one |
+| `emptyDir` | instance-local directory (or a volume deleted with the pod) |
+| `configMap` / `secret` / projected volumes | files written into the instance, re-synced on change (kubelet does ~60s) |
+| ServiceAccount token | projected token + CA written to `/var/run/secrets/kubernetes.io/serviceaccount`, refreshed before expiry |
+| PVC (StorageClass `isb`) | isb named volume, made by a small external provisioner; single host, so RWX works too |
+| `status.podIP` | the instance's address on the org bridge |
+| `kubectl logs` / `exec` / `cp` | isb's instance logs and exec websocket |
+| `kubectl top`, HPA | `/stats/summary` from isb metrics, read by metrics-server |
+
+### isb-side change: a `pod` instance kind
+
+`sandbox_create` cannot back pods. It refuses `expires: never`, and the
+reaper and idle timeout would delete them. Stacks are too heavy at one
+stack per pod. Add a controller-owned kind beside `replica` and `build`:
+
+- never expires, never reaped, counted in the org's quota
+- created, updated and deleted only by the token that owns it (isb-vk)
+- shown in `instance_list` as `kind: pod` with namespace and pod name
+- small API: `pod_apply(spec)`, `pod_delete`, `pod_status`, plus the
+  existing logs, exec and file verbs
+
+### The pod API contract (phase 0)
+
+isb-vk and isb are built in parallel against this contract. Each tool is
+`POST /orgs/<org>/api/v1/tools/<tool>` with a JSON body, like every isb
+tool. Errors use isb's usual error envelope.
+
+**`pod_apply`** (member). Idempotent by `name`. Creates the instance, or
+reconciles it.
+
+- Request:
+  `{name, namespace, uid, spec}`. `spec` holds:
+  - `image`: an isb image reference, such as `docker:nginx:1.27`
+  - `entrypoint`, `command`: argv lists
+  - `env`: a map
+  - `working_dir`, `user`, `cpus`, `mem_limit`
+  - `healthcheck`: isb's compose shape
+  - `files`: `[{path, mode, content_b64}]`, written before start
+  - `restart`: `always`, `on-failure` or `no`
+  - `labels`: a map
+- Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
+  `user` or `working_dir` replaces the instance (same name, new
+  instance). A changed `files` rewrites them in place.
+- Response: `pod_status` for this pod.
+
+**`pod_delete`** (member). `{name, grace_seconds}`. Sends SIGTERM, waits up
+to `grace_seconds`, then deletes the instance. Deleting a missing pod is
+not an error.
+
+**`pod_status`** (viewer). `{name?, namespace?}`. Returns
+`{pods: [{name, namespace, uid, instance, phase, ready, ip, started_at, restarts, exit_code, message}]}`.
+
+- `phase` is one of `Pending`, `Running`, `Succeeded`, `Failed` or
+  `Unknown`.
+- `ready` follows the healthcheck. Without one, it means "running".
+
+**`pod_logs`** (viewer). `{name, tail?, since?}` returns `{lines: [..]}`:
+the main process's stdout and stderr. `follow` is phase 1.
+
+Exec and file copies reuse `instance_exec`, `instance_file_read` and
+`instance_file_write`, which must accept `kind: pod` instances.
+
+**Instance naming.** `pod-<namespace>-<name>`, cut to 63 characters with a
+6-hex hash of `<namespace>/<name>` when it is too long.
+
+**Instance config.** Each pod instance carries:
+
+- `user.isb.kind=pod`
+- `user.isb.k8s.namespace`, `user.isb.k8s.name`, `user.isb.k8s.uid`
+- `user.isb.pod.owner=<caller identity>`
+
+**Ownership.** Only the identity in `user.isb.pod.owner`, or an org admin,
+may apply to or delete a pod. The reaper, idle timeout and stack
+controller never touch `kind=pod`.
+
+## Networking
+
+**Cluster DNS.** Reuse the org's dnsmasq hostsdir (`crates/isb-core/src/discovery.rs`):
+
+- isb-vk writes `<svc>.<ns>.svc.cluster.local` for each Service.
+- It writes `<pod>.<svc>.<ns>.svc.cluster.local` for StatefulSet pods
+  behind headless Services.
+
+dnsmasq must answer authoritatively for `cluster.local`, so unknown names
+get NXDOMAIN at once. Pods need the search path
+`<ns>.svc.cluster.local svc.cluster.local cluster.local`.
+Verify: how incus writes `resolv.conf` for OCI instances, and whether a
+per-instance search path is settable.
+
+**ClusterIP.** Allocate VIPs from a reserved slice of the org bridge's
+subnet, and have isb's load balancer listen on them. Today it listens on
+the host address only. Headless Services (`clusterIP: None`) are plain
+round-robin DNS, which isb already does.
+
+Interim option: every Service behaves as headless, so DNS returns the
+endpoint IPs. Most charts address Services by name, so this works until
+something connects to `spec.clusterIP` directly.
+
+**Service env vars.** isb-vk injects `<SVC>_SERVICE_HOST` and `_PORT`
+(`enableServiceLinks`) and `KUBERNETES_SERVICE_HOST`, pointing at the K3s
+server.
+
+**API server to pods.** Admission and conversion webhooks need the API
+server to reach the webhook's Service. Run kube-apiserver with
+`--enable-aggregator-routing=true`, so it dials endpoints, not the
+ClusterIP. It sits on the same bridge, so pod IPs are reachable.
+
+**LoadBalancer Service.** Becomes an isb published host port, the role
+servicelb plays in K3s.
+
+**Ingress** (class `isb`). isb-vk maps it onto isb domains (Cloudflare
+tunnel or caddy). Charts that bring their own ingress controller work too,
+through a LoadBalancer Service.
+
+## Out of scope, refused with a clear pod event
+
+- `hostNetwork`, `hostPID`, `hostPath`, `privileged`: the org is
+  restricted, so incus refuses these. This is deliberate.
+- CNI plugins, CSI drivers, node agents that read `/var/log/pods` or the
+  container runtime socket.
+- Multi-node semantics: topology spread and anti-affinity across nodes
+  have one node to choose from.
+- NetworkPolicy, at first. Later it could map onto the org's incus ACL.
+
+The virtual node is **not tainted**. A taint would make every stock chart
+need a toleration, which defeats the point.
+
+## The big gap: multi-container pods
+
+incus runs one OCI image per instance, and Kubernetes containers in a pod
+share `localhost`, volumes and a lifecycle. Charts use sidecars often:
+
+- config reloaders
+- `kube-rbac-proxy`
+- service-mesh and log-shipper sidecars
+
+Options:
+
+1. **Single app container only** (init containers allowed); reject the rest
+   with an event. Cheapest; breaks a real share of charts.
+2. **Pod VM.** A small VM per multi-container pod, running `podman kube
+   play` on the pod spec. Full fidelity and a separate kernel, at the cost
+   of VM boot time (tens of seconds) and memory. Orgs already allow VMs.
+3. **Co-located instances.** One per container, with `localhost` rewritten
+   to the pod's address. Fragile; not recommended.
+
+Recommendation: ship 1 first, add 2 for pods with more than one container.
+
+## Other risks
+
+- **Pod start latency.** An incus OCI create is about 5 s on a busy host
+  with the image cached, against about 1 s for containerd. Rollouts and Jobs
+  feel slower; probes and controllers tolerate it.
+- **Image pulls.** isb resolves `docker:` / `ghcr:` / `oci:` references.
+  Kubernetes image references, `imagePullSecrets` and `imagePullPolicy` need
+  a translation. Verify private-registry credentials are supported.
+- **Two owners.** isb stacks and Kubernetes share the org's quota and
+  bridge. isb's controller and reaper must leave `kind: pod` alone, and
+  isb-vk must leave everything else alone.
+- **Reaching isb serve from inside the org.** isb-vk needs `$ISB_URL` and a
+  token. Through Access, that means a service token.
+
+## Phases
+
+| Phase | Delivers | Rough effort |
+|---|---|---|
+| 0. Spike | K3s server as a stack; isb-vk creates and deletes single-container pods, reports status, streams logs; `pod` kind in isb. Proof: an nginx Deployment scales 1 to 3 and rolls. | 1 to 2 weeks |
+| 1. Charts that talk to each other | cluster DNS, headless Services, env injection, ServiceAccount tokens, configMap/secret/emptyDir volumes, probes, limits, exec, port-forward | 3 to 5 weeks |
+| 2. Stateful and exposed | PVC provisioner on isb volumes, StatefulSet DNS, init containers, Ingress to isb domains, LoadBalancer to published ports, ClusterIP VIPs, metrics for HPA | 3 to 4 weeks |
+| 3. Fidelity | multi-container pods as pod VMs, NetworkPolicy to incus ACLs | open |
+
+Acceptance after phase 2: these install unchanged with `helm install` and
+pass their own smoke checks:
+
+- podinfo
+- cert-manager
+- CloudNativePG, with a cluster
+- a Prometheus stack: expected to fail until phase 3, because of sidecars
+
+## Open questions
+
+1. Is one cluster per org right, or should an org be able to hold several?
+2. Should `pod` instances show in isb's web UI next to stacks, or only
+   through kubectl?
+3. Pod VM default: only for multi-container pods, or opt-in for any pod
+   (Kata-like isolation)?
