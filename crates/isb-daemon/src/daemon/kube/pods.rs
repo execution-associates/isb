@@ -452,19 +452,7 @@ fn apply_stage(
     if !desired.image.is_oci() {
         return Err(Error::invalid("a pod needs an OCI image"));
     }
-    if !a.spec.dns_search.is_empty() {
-        if a.spec
-            .dns_search
-            .iter()
-            .any(|s| !crate::discovery::valid_dns_name(s))
-        {
-            return Err(Error::invalid("invalid pod DNS search domain"));
-        }
-        // Incus writes these on startup and ignores DHCP search domains.
-        desired
-            .config
-            .insert("oci.dns.search".into(), a.spec.dns_search.join(","));
-    }
+    hostname::configure_search(&a.spec.dns_search, &mut desired.config)?;
     let old = client
         .get_opt(&path(&instance))?
         .as_ref()

@@ -8,6 +8,9 @@ use isb::{Client, Sandbox};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+// Both DNS tests publish a complete snapshot under the same owner.
+static DNS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn nginx_pod() {
     if !common::enabled() {
@@ -115,6 +118,7 @@ fn nginx_pod() {
 
 #[test]
 fn pod_service_dns() {
+    let _dns = DNS_LOCK.lock().unwrap();
     if !common::enabled() {
         return;
     }
@@ -442,6 +446,7 @@ fn pod_metrics_busy_and_idle() {
 
 #[test]
 fn stateful_pod_identity() {
+    let _dns = DNS_LOCK.lock().unwrap();
     if !common::enabled() {
         return;
     }

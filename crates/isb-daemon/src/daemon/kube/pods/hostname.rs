@@ -4,6 +4,17 @@ use super::*;
 
 pub(super) const APP_UID: &str = "user.isb.pod.app_uid";
 
+pub(super) fn configure_search(search: &[String], config: &mut Map) -> Result<()> {
+    if search.iter().any(|s| !crate::discovery::valid_dns_name(s)) {
+        return Err(Error::invalid("invalid pod DNS search domain"));
+    }
+    if !search.is_empty() {
+        // Incus writes these on startup and ignores DHCP search domains.
+        config.insert("oci.dns.search".into(), search.join(","));
+    }
+    Ok(())
+}
+
 pub(super) fn identity(spec: &Spec, name: &str, namespace: &str) -> Result<Option<String>> {
     if spec.hostname.is_empty() && spec.subdomain.is_empty() {
         return Ok(None);
