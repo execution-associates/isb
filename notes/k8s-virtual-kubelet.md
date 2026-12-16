@@ -118,7 +118,8 @@ whole CPUs and decimal bytes respectively.
     `http_get` (`{port, path, scheme, headers}` with optional path `/`, scheme
     `HTTP` or `HTTPS`, and header pairs), or `tcp_socket` (port number).
     The daemon connects directly to the pod IP, with no host override or
-    redirect following. HTTPS requires a trusted certificate for the IP.
+    redirect following. Like kubelet, HTTPS probes skip certificate chain
+    and hostname validation for this pinned pod IP.
     Integer `initial_delay_seconds`, `period_seconds`, `timeout_seconds`,
     `failure_threshold`, `success_threshold` default to 0, 10, 1, 3, 1.
     Only readiness permits more than one consecutive success. Startup gates

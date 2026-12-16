@@ -118,9 +118,6 @@ that user in addition to its existing permissions.
 Install the upstream chart against this cluster. Its ServiceAccount gets
 `get nodes/metrics` from the chart. The projected CA verifies the kubelet
 certificate signed by `sign-node-cert.sh` for the node's InternalIP.
-The chart generates a self-signed certificate for its own HTTPS listener.
-isb verifies HTTPS probe certificates, so these values check that listener
-with TCP probes. They check connectivity only.
 
 ```sh
 helm upgrade --install metrics-server metrics-server \
@@ -128,12 +125,6 @@ helm upgrade --install metrics-server metrics-server \
   --namespace kube-system -f - <<'YAML'
 args:
   - --kubelet-certificate-authority=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-livenessProbe:
-  httpGet: null
-  tcpSocket: {port: https}
-readinessProbe:
-  httpGet: null
-  tcpSocket: {port: https}
 YAML
 ```
 

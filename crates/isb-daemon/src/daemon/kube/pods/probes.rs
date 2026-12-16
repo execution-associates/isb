@@ -1,4 +1,5 @@
 //! One scheduler per probed pod. Results outlive individual status requests.
+mod tls;
 use super::*;
 use crate::monitor::probe::{HttpProbe, http};
 use serde::Serialize;
@@ -107,18 +108,32 @@ impl Probe {
         let Some(h) = &self.http_get else {
             return false;
         };
-        let addr = SocketAddr::new(ip, h.port);
-        let scheme = if h.scheme == "HTTPS" { "https" } else { "http" };
-        let path = if h.path.is_empty() { "/" } else { &h.path };
+        h.run(ip, timeout)
+    }
+}
+
+impl Http {
+    fn run(&self, ip: IpAddr, timeout: Duration) -> bool {
+        let addr = SocketAddr::new(ip, self.port);
+        let scheme = if self.scheme == "HTTPS" {
+            "https"
+        } else {
+            "http"
+        };
+        let path = if self.path.is_empty() {
+            "/"
+        } else {
+            &self.path
+        };
         http(&HttpProbe {
             url: format!("{scheme}://{addr}{path}"),
             method: "GET".into(),
-            headers: h.headers.clone(),
+            headers: self.headers.clone(),
             timeout,
             follow_redirects: false,
             allow_private: false,
             connect_to: Some(addr),
-            tls: crate::net::default_tls(),
+            tls: tls::probe_config(),
         })
         .is_ok_and(|a| (200..400).contains(&a.status))
     }
@@ -424,6 +439,51 @@ pub(super) fn adopt(workers: &Arc<Workers>, base: Client) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn https_probe_accepts_a_self_signed_cert_for_a_different_name() {
+        use rustls::pki_types::PrivatePkcs8KeyDer;
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["example.invalid".into()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+        let timeout = Duration::from_secs(5);
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            let tls = rustls::ServerConnection::new(Arc::new(config)).unwrap();
+            let mut stream = rustls::StreamOwned::new(tls, socket);
+            let mut lines = BufReader::new(&mut stream).lines();
+            assert!(lines.next().unwrap().unwrap().starts_with("GET /readyz "));
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            stream.conn.send_close_notify();
+            stream.flush().unwrap();
+        });
+        let probe: Http =
+            serde_json::from_value(json!({"scheme":"HTTPS","port":addr.port(),"path":"/readyz"}))
+                .unwrap();
+        assert!(probe.run(addr.ip(), timeout));
+        server.join().unwrap();
+    }
     #[test]
     fn readiness_requires_consecutive_results() {
         let p: Probe =
