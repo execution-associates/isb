@@ -1,0 +1,9 @@
+# Build with the repository root as context.
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --locked --release --bin isb-vip
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/isb-vip /isb-vip
+ENTRYPOINT ["/isb-vip", "serve"]

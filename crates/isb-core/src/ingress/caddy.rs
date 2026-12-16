@@ -249,6 +249,11 @@ pub fn render(p: &Params, served: &[Served], tunnels: &[TunnelListener]) -> Valu
         );
     }
 
+    for server in servers.values_mut() {
+        server["routes"].as_array_mut().unwrap().push(
+            json!({"handle":[{"handler":"static_response","status_code":404}],"terminal":true}),
+        );
+    }
     let mut http = json!({"servers": servers, "grace_period": GRACE});
     if let Some(a) = p.http {
         http["http_port"] = json!(a.port());
@@ -298,12 +303,14 @@ fn sorted<'a>(list: &[&'a Served]) -> Vec<&'a Served> {
             &a.route.host,
             std::cmp::Reverse(a.route.path.len()),
             &a.route.path,
+            !a.route.exact,
         );
         let kb = (
             b.route.is_wildcard(),
             &b.route.host,
             std::cmp::Reverse(b.route.path.len()),
             &b.route.path,
+            !b.route.exact,
         );
         ka.cmp(&kb)
     });
@@ -312,7 +319,12 @@ fn sorted<'a>(list: &[&'a Served]) -> Vec<&'a Served> {
 
 fn matcher(r: &Route) -> Value {
     let mut m = json!({"host": [r.host]});
-    if r.path != "/" {
+    // Caddy path matchers fold case. Kubernetes paths are case sensitive.
+    if r.vip.is_some() && (r.exact || r.path != "/") {
+        let tail = if r.exact { "$" } else { "(?:/|$)" };
+        let literal = &r.path;
+        m["path_regexp"] = json!({"pattern":format!(r"^\Q{literal}\E{tail}")});
+    } else if r.path != "/" {
         m["path"] = json!([r.path, format!("{}/*", r.path)]);
     }
     m
@@ -949,6 +961,8 @@ mod tests {
             redirect: None,
             strip_prefix: false,
             generated: false,
+            exact: false,
+            vip: None,
             auto: false,
         }
     }
@@ -1071,8 +1085,8 @@ mod tests {
         let v = render(&p, &served, &[]);
         assert!(v["apps"]["http"]["servers"]["public-https"].is_null());
         assert_eq!(
-            v["apps"]["http"]["servers"]["public-http"]["routes"],
-            json!([])
+            v["apps"]["http"]["servers"]["public-http"]["routes"][0]["handle"][0]["status_code"],
+            404
         );
     }
 

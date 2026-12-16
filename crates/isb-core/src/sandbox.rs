@@ -910,6 +910,15 @@ impl Sandbox {
             )));
         }
         force_delete(client, name)?;
+        if a.config
+            .get("user.isb.kind")
+            .is_some_and(|kind| kind == "pod")
+            && a.devices
+                .get("eth0")
+                .is_some_and(|nic| nic.contains_key("security.acls"))
+        {
+            crate::org::pod_acl::reconcile(client, name, None)?;
+        }
         // The egress bridge and ACL go with the sandbox; a daemon sweeps any left behind.
         let _ = crate::egress::plumb::teardown(client, name);
         Ok(())

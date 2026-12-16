@@ -201,7 +201,9 @@ pub use crate::sandbox::expiry::human;
 /// What kind of instance this is to isb, from its `user.*` config (keys
 /// without the `user.` prefix, as the metrics sample has them).
 pub fn kind_of(labels: &BTreeMap<String, String>) -> &'static str {
-    if labels.contains_key("isb.stack") {
+    if labels.get("isb.kind").is_some_and(|v| v == "pod") {
+        "pod"
+    } else if labels.contains_key("isb.stack") {
         "replica"
     } else if labels.contains_key("isb.build") {
         "build"

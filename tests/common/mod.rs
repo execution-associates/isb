@@ -23,8 +23,13 @@ pub fn image() -> String {
 /// it, when the process exits or is stopped by SIGINT, SIGTERM or SIGHUP.
 /// A run killed outright (SIGKILL, a crash) leaves its org behind, so first
 /// use also sweeps the orgs of test processes that are gone
-/// ([`sweep_test_orgs`]).
+/// ([`sweep_test_orgs`]). Set `ISB_TEST_SKIP_SWEEP` to leave other runs alone.
 pub fn test_org() -> isb::org::OrgId {
+    create_test_org(true)
+}
+
+/// Pass false for a standalone run confined to its own org.
+pub fn create_test_org(sweep: bool) -> isb::org::OrgId {
     static ORG: std::sync::OnceLock<isb::org::OrgId> = std::sync::OnceLock::new();
     ORG.get_or_init(|| {
         let pid = std::process::id();
@@ -36,8 +41,10 @@ pub fn test_org() -> isb::org::OrgId {
         // Held until the org is whole, so a signal meanwhile waits for it
         // rather than leaving a half-made org behind.
         let mut created = CREATED.lock().unwrap_or_else(|e| e.into_inner());
-        let base = Client::new();
-        sweep_test_orgs(&base);
+        let base = org_setup_client();
+        if sweep && std::env::var_os("ISB_TEST_SKIP_SWEEP").is_none() {
+            sweep_test_orgs(&base);
+        }
         isb::org::ensure(&base, &org, &isb::org::OrgOptions::default(), &mut |l| {
             eprintln!("{l}")
         })
@@ -46,6 +53,15 @@ pub fn test_org() -> isb::org::OrgId {
         org
     })
     .clone()
+}
+
+// On hosts with many bridges, even a synchronous network create can take
+// longer than the default request timeout. Keep setup and teardown bounded.
+fn org_setup_client() -> Client {
+    Client::new().timeouts(isb::Timeouts {
+        request: std::time::Duration::from_secs(180),
+        ..Default::default()
+    })
 }
 
 /// The org [`test_org`] made, until it is removed.
@@ -58,7 +74,7 @@ static CREATED: std::sync::Mutex<Option<isb::org::OrgId>> = std::sync::Mutex::ne
 extern "C" fn remove_test_org() {
     let mut created = CREATED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(org) = created.take() {
-        if let Err(e) = isb::org::remove(&Client::new(), &org, true, &mut |_| {}) {
+        if let Err(e) = isb::org::remove(&org_setup_client(), &org, true, &mut |_| {}) {
             eprintln!("cleanup: org {org}: {e}");
         }
     }

@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::error::{Error, Result};
 
+pub mod attach;
 pub mod console;
 #[cfg(test)]
 pub(crate) mod fake;

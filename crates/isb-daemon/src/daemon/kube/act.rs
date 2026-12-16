@@ -124,6 +124,7 @@ fn instance_restart(d: &Daemon, a: Value, c: &Caller) -> Result<Value> {
         None => Duration::from_secs(120),
     };
     match crate::sandbox_life::kind_of(&labels) {
+        "pod" => Err(Error::invalid("use pod_apply or pod_delete for a pod")),
         "build" => Err(Error::invalid(format!(
             "{} is a build's machine; it goes when the build ends",
             a.name

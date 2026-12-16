@@ -320,3 +320,15 @@ fn a_nic_incus_lost_the_host_side_of_is_reported_not_retried() {
         "{fixes:?}"
     );
 }
+
+#[test]
+fn service_range_is_opt_in_and_excluded_from_pins() {
+    let mut b = bridge("isbbr1", "10.83.115.1/24");
+    let used = (2..192).map(|n| Ipv4Addr::new(10, 83, 115, n)).collect();
+    assert!(net().pick_free(&used, "test").is_some());
+    b["config"]["user.isb.vip.owner"] = json!("token:node");
+    let s = Subnet::from_network(&b).unwrap();
+    assert_eq!(s.pick_free(&used, "test"), None);
+    assert!(s.reserved_vip(ip("10.83.115.193")));
+    assert!(!s.reserved_vip(ip("10.83.114.193")));
+}

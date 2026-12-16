@@ -1,0 +1,33 @@
+# Kubernetes review permissions for vk-config are in isb-vk-rbac.yaml.
+name: vk
+secrets:
+  vk-token: {external: true}
+  vk-config: {external: true}
+  vk-client-ca: {external: true}
+  vk-key: {external: true}
+services:
+  node:
+    image: registry:isb-vk:pending
+    labels: {owner: astra-k0.5}
+    deploy:
+      replicas: 1
+      update_config: {order: stop-first}
+    user: '65532'
+    mem_limit: 1GiB
+    environment:
+      ISB_ORG: k8s-test
+      ISB_URL: http://10.11.12.1:8481
+      KUBECONFIG: /run/secrets/vk-config
+    secrets:
+      - {source: vk-token, uid: 65532, mode: '0400'}
+      - {source: vk-config, uid: 65532, mode: '0400'}
+      - {source: vk-client-ca, uid: 65532, mode: '0400'}
+      - {source: vk-key, uid: 65532, mode: '0400'}
+    command:
+      - /isb-vk
+      - -token-file=/run/secrets/vk-token
+      - -wait-for-cert
+      - -tls-cert=/tmp/node.crt
+      - -tls-key=/run/secrets/vk-key
+      - -client-ca=/run/secrets/vk-client-ca
+      - -client-cn=system:apiserver

@@ -590,11 +590,11 @@ pub(super) fn sandbox_list_tool(r: &mut Registry, d: &Arc<Daemon>, ann: &Ann) ->
         d,
         "sandbox_list",
         "List sandboxes",
-        "List instances (for remote callers: only the ones isb serve manages), optionally filtered by labels (`key` or `key=value`) and kind (`sandbox`, `replica`, `build`). Each with who created it (owner), when, its expiry and idle timeout, its last activity, and its CPU and memory.",
+        "List instances (for remote callers: only the ones isb serve manages), optionally filtered by labels (`key` or `key=value`) and kind (`sandbox`, `replica`, `build`, `pod`). Each with who created it (owner), when, its expiry and idle timeout, its last activity, and its CPU and memory.",
         obj(
             json!({
                 "labels": {"type": "array", "items": {"type": "string"}},
-                "kind": {"type": "string", "enum": ["sandbox", "replica", "build"], "description": "Only this kind of instance."}
+                "kind": {"type": "string", "enum": ["sandbox", "replica", "build", "pod"], "description": "Only this kind of instance."}
             }),
             &[]
         ),
@@ -721,6 +721,7 @@ pub(super) fn sandbox_remove_tool(r: &mut Registry, d: &Arc<Daemon>, ann: &Ann) 
             let a: A = args(a)?;
             let oc = d.oc(&a.org)?;
             let info = d.reach(c, &oc, &a.name)?;
+            let _pod_lock = pods::sandbox_guard(&oc, &a.name)?;
             if info.config.contains_key("user.isb.stack") {
                 return Err(Error::invalid(format!(
                     "{} belongs to stack {}; scale or remove the stack instead",

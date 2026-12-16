@@ -51,7 +51,7 @@ pub fn org_dir(org: &OrgId) -> PathBuf {
 
 /// The `raw.dnsmasq` line that points an org's dnsmasq at its directory.
 pub fn raw_dnsmasq(dir: &Path) -> String {
-    format!("hostsdir={}", dir.display())
+    format!("hostsdir={}\nlocal=/cluster.local/", dir.display())
 }
 
 /// Create the org's hosts directory under the root, if the root is there and
@@ -208,11 +208,71 @@ pub fn publish(
     ips: &[IpAddr],
     extra: Option<&str>,
 ) -> Result<()> {
+    let name = file_name(stack, service);
+    publish_hosts(dir, &name, &render(org, stack, service, ips, extra))
+}
+
+/// Replace one controller's complete snapshot. The caller serializes writers
+/// for a given owner and supplies a SHA-256 digest of its identity.
+pub fn publish_pods(
+    dir: &Path,
+    digest: &[u8; 32],
+    records: &std::collections::BTreeMap<String, Vec<IpAddr>>,
+) -> Result<()> {
+    let mut text = String::new();
+    for (name, ips) in records {
+        if !valid_dns_name(name) || !name.ends_with(".cluster.local") {
+            return Err(Error::Invalid(format!(
+                "invalid cluster.local name {name:?}"
+            )));
+        }
+        for ip in ips {
+            text.push_str(&format!("{ip} {name}\n"));
+        }
+    }
+    let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let file = format!("pods-{key}");
+    // A second owner publishing the same name would add an unauthorized
+    // answer to the first owner's RRset. Writers hold the org DNS lock.
+    if !text.is_empty() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let other = entry.file_name();
+            let other = other.to_string_lossy();
+            if other == file || !other.starts_with("pods-") || other.contains('.') {
+                continue;
+            }
+            let contents = std::fs::read_to_string(entry.path())?;
+            for name in contents.lines().filter_map(|l| l.split_whitespace().nth(1)) {
+                if records.get(name).is_some_and(|ips| !ips.is_empty()) {
+                    return Err(Error::Forbidden(format!(
+                        "{name} is held by another DNS owner"
+                    )));
+                }
+            }
+        }
+    }
+    publish_hosts(dir, &file, &text)
+}
+
+/// A lowercase DNS name without a trailing dot or resolver delimiters.
+pub fn valid_dns_name(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+fn publish_hosts(dir: &Path, name: &str, text: &str) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    let name = file_name(stack, service);
-    let path = dir.join(&name);
-    if ips.is_empty() {
+    let path = dir.join(name);
+    if text.is_empty() {
         return match std::fs::remove_file(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(Error::Invalid(format!("remove {}: {e}", path.display())))
@@ -230,8 +290,7 @@ pub fn publish(
         .mode(mode)
         .open(&tmp)
         .map_err(step)?;
-    f.write_all(render(org, stack, service, ips, extra).as_bytes())
-        .map_err(step)?;
+    f.write_all(text.as_bytes()).map_err(step)?;
     drop(f);
     // The umask may have narrowed the mode.
     set_mode(&tmp, mode)?;
@@ -249,7 +308,8 @@ pub fn prune(dir: &Path, keep: &[(String, String)]) {
     };
     for e in rd.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if !keep.contains(&n) {
+        // Pod snapshots have no dot. Writers also own their temporary files.
+        if n.contains('.') && !n.starts_with('.') && !keep.contains(&n) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -261,6 +321,40 @@ mod tests {
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn pod_snapshot_survives_stack_pruning() {
+        let d = tempfile::tempdir().unwrap();
+        let set = |name: &str| {
+            publish_pods(
+                d.path(),
+                &[0; 32],
+                &[(name.into(), vec![ip("10.0.0.2")])].into(),
+            )
+        };
+        set("db.demo.svc.cluster.local").unwrap();
+        for bad in [
+            "db.example",
+            "x\nother.cluster.local",
+            "a..cluster.local",
+            "x,foo.cluster.local",
+        ] {
+            assert!(set(bad).is_err());
+        }
+        let duplicate = [("db.demo.svc.cluster.local".into(), vec![ip("10.0.0.3")])].into();
+        assert!(matches!(
+            publish_pods(d.path(), &[1; 32], &duplicate),
+            Err(Error::Forbidden(_))
+        ));
+        prune(d.path(), &[]);
+        let file = d.path().join(format!("pods-{}", "0".repeat(64)));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "10.0.0.2 db.demo.svc.cluster.local\n"
+        );
+        publish_pods(d.path(), &[0; 32], &Default::default()).unwrap();
+        assert!(!file.exists());
     }
 
     #[test]

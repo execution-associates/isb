@@ -19,6 +19,7 @@ mod act;
 mod exec;
 mod files;
 mod look;
+pub mod pods;
 
 use super::*;
 use crate::org::OrgId;
@@ -31,6 +32,9 @@ pub(super) use look::{SINCE_NOTE, read_lines, since_cutoff, window_logs};
 
 /// Tools that only read.
 pub(super) const READS: &[&str] = &[
+    "pod_logs",
+    "pod_status",
+    "pod_metrics",
     "instance_list",
     "instance_get",
     "app_logs",
@@ -42,6 +46,12 @@ pub(super) const READS: &[&str] = &[
 pub(super) const SECRET_READS: &[&str] = &["instance_file_read"];
 /// Tools that change things or run code.
 pub(super) const WRITES: &[&str] = &[
+    "pod_apply",
+    "pod_dns_set",
+    "pod_acl_set",
+    "service_vip_set",
+    "ingress_set",
+    "pod_delete",
     "app_exec",
     "stack_exec",
     "instance_exec",
@@ -81,7 +91,7 @@ fn annotations(tool: &str, ann: &Ann) -> Value {
 }
 
 /// What an instance is to isb: `app`, `database`, `stack` (a compose
-/// service's replica), `tunnel`, `build` or `sandbox`.
+/// service's replica), `tunnel`, `pod`, `build` or `sandbox`.
 /// `app_db` is `Some(is_database)` when an app owns it.
 pub(super) fn kind(
     labels: &BTreeMap<String, String>,
@@ -219,6 +229,13 @@ pub(super) fn details(a: &crate::server::mcp::Audited) -> Value {
 
 /// The `kubectl`-shaped tools.
 pub(super) fn register(r: &mut Registry, d: &Arc<Daemon>, ann: &Ann) -> Result<()> {
+    pods::register(r, d.client.clone(), Some(d.audit.clone()))?;
+    pods::exposure::register(
+        r,
+        d.client.clone(),
+        d.ingress.clone(),
+        d.ctl.balancer().clone(),
+    )?;
     look::register(r, d, ann)?;
     exec::register(r, d, ann)?;
     act::register(r, d, ann)?;

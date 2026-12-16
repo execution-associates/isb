@@ -15,6 +15,7 @@
 pub mod caddy;
 pub mod cloudflare;
 pub mod domain;
+mod kubernetes;
 mod status;
 mod tunnels;
 
@@ -203,6 +204,7 @@ type Rotation = BTreeMap<(String, String), Vec<IpAddr>>;
 
 #[derive(Default)]
 struct State {
+    ingress: BTreeMap<OrgId, Vec<Route>>,
     defs: Vec<Arc<StackDef>>,
     rotation: Rotation,
     /// Bumped by every change; the applier works up to it.
@@ -441,6 +443,15 @@ impl Manager {
         };
         let q = def.qualified();
         let mut all: Vec<Route> = routes.clone();
+        all.extend(
+            self.state
+                .lock()
+                .unwrap()
+                .ingress
+                .values()
+                .flatten()
+                .cloned(),
+        );
         for d in defs.iter().filter(|d| d.qualified() != q) {
             for (svc, spec) in &d.file.services {
                 if let Ok(r) =
@@ -533,10 +544,15 @@ impl Manager {
         reason = "predates the lint ratchet; split it when next changed"
     )]
     fn apply_once(&self, last_cfg: &mut Option<Value>) -> Result<()> {
-        let (defs, rotation, claims) = {
+        let (defs, rotation, claims, ingress) = {
             let st = self.state.lock().unwrap();
             let s = &st;
-            (s.defs.clone(), s.rotation.clone(), s.claims.clone())
+            (
+                s.defs.clone(),
+                s.rotation.clone(),
+                s.claims.clone(),
+                s.ingress.clone(),
+            )
         };
         let mut orgs: BTreeMap<OrgId, OrgIngress> = BTreeMap::new();
         let mut org_errors: BTreeMap<OrgId, String> = BTreeMap::new();
@@ -545,6 +561,7 @@ impl Manager {
             .filter(|d| d.file.services.values().any(|s| !s.domains.is_empty()))
             .map(|d| d.org.clone())
             .collect();
+        want.extend(ingress.keys().cloned());
         // Tunnel orgs we serve now, whose settings may have changed.
         want.extend(self.state.lock().unwrap().tunnels.keys().cloned());
         for o in want {
@@ -559,6 +576,10 @@ impl Manager {
         }
 
         let mut routes = Vec::new();
+        routes.extend(ingress.into_values().flatten().filter(|r| {
+            orgs.get(&r.org)
+                .is_some_and(|oi| domain::allowed(&r.host, &oi.domains))
+        }));
         let mut refused: Refused = BTreeMap::new();
         for d in &defs {
             for (svc, spec) in &d.file.services {
@@ -614,10 +635,14 @@ impl Manager {
             .accepted
             .iter()
             .map(|r| {
-                let ips = rotation
-                    .get(&(r.qualified_stack(), r.service.clone()))
-                    .cloned()
-                    .unwrap_or_default();
+                let ips = if let Some(ip) = r.vip {
+                    vec![ip]
+                } else {
+                    rotation
+                        .get(&(r.qualified_stack(), r.service.clone()))
+                        .cloned()
+                        .unwrap_or_default()
+                };
                 let upstreams = match r.port {
                     Some(p) => ips.iter().map(|ip| SocketAddr::new(*ip, p)).collect(),
                     None => Vec::new(),

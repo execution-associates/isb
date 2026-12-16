@@ -13,6 +13,8 @@ use crate::spec::HealthProbe;
 pub(super) struct InstRt {
     /// The init pid secrets and the unit were last set up for.
     pub(super) pid: i64,
+    /// The OCI before_start hook already delivered this first boot's files.
+    pub(super) preseeded: bool,
     /// When that pid was first seen: the start of `start_period`.
     pub(super) since: Option<Instant>,
     pub(super) ip: Option<IpAddr>,

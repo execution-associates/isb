@@ -21,6 +21,7 @@ use super::Daemon;
 const SHELL: &str = "if command -v bash >/dev/null 2>&1; then exec bash -l; fi; exec sh -l";
 
 struct ExecPty {
+    pipes: bool,
     stream: ExecStream,
     ctl: ExecController,
     done: bool,
@@ -34,6 +35,11 @@ struct ExecPty {
 }
 
 impl Pty for ExecPty {
+    fn eof(&mut self) {
+        if self.pipes {
+            let _ = self.ctl.close_stdin();
+        }
+    }
     fn input(&mut self, data: &[u8]) -> Result<()> {
         self.ctl.write_stdin(data)
     }
@@ -47,7 +53,16 @@ impl Pty for ExecPty {
             return PtyOutput::Exit(None);
         }
         match self.stream.poll_event(wait) {
-            Ok(Some(ExecEvent::Stdout(b) | ExecEvent::Stderr(b))) => PtyOutput::Data(b),
+            Ok(Some(event)) => {
+                let (channel, mut b) = match event {
+                    ExecEvent::Stdout(b) => (1, b),
+                    ExecEvent::Stderr(b) => (2, b),
+                };
+                if self.pipes {
+                    b.insert(0, channel);
+                }
+                PtyOutput::Data(b)
+            }
             Ok(None) => PtyOutput::Idle,
             Err(Ok(code)) => {
                 self.done = true;
@@ -89,6 +104,14 @@ pub(super) fn terminal(d: Arc<Daemon>) -> Terminal {
                     return Err(Error::invalid(format!(
                         "{name} is {}, not running",
                         info.status.to_lowercase()
+                    )));
+                }
+                if t.attach {
+                    if info.config.get("user.isb.kind").map(String::as_str) != Some("pod") {
+                        return Err(Error::invalid("attach requires a pod"));
+                    }
+                    return Ok(Box::new(PodConsole(
+                        oc.attach_console(name, t.cols, t.rows)?,
                     )));
                 }
                 let mut pty = open(&oc, name, t)?;
@@ -137,7 +160,7 @@ pub(super) fn terminal(d: Arc<Daemon>) -> Terminal {
 /// size: its command (as the exec tools would run it), else a login shell.
 fn open(oc: &crate::client::Client, instance: &str, t: &TermRequest) -> Result<Box<ExecPty>> {
     let sb = Sandbox::get(oc, instance)?;
-    let mut opts = ExecOptions::default().tty(true).stdin(Stdin::Piped);
+    let mut opts = ExecOptions::default().tty(!t.pipes).stdin(Stdin::Piped);
     opts.width = Some(t.cols);
     opts.height = Some(t.rows);
     let (argv, what) = match &t.command {
@@ -159,6 +182,7 @@ fn open(oc: &crate::client::Client, instance: &str, t: &TermRequest) -> Result<B
         .exec_stream(argv, opts)
         .map_err(|e| Error::invalid(format!("cannot start {what} in {instance}: {e}")))?;
     Ok(Box::new(ExecPty {
+        pipes: t.pipes,
         ctl: stream.controller(),
         stream,
         done: false,
@@ -166,4 +190,23 @@ fn open(oc: &crate::client::Client, instance: &str, t: &TermRequest) -> Result<B
         what,
         guard: None,
     }))
+}
+
+struct PodConsole(crate::client::attach::Console);
+impl Pty for PodConsole {
+    fn input(&mut self, data: &[u8]) -> Result<()> {
+        self.0.input(data)
+    }
+    fn resize(&mut self, cols: u16, rows: u16) {
+        let _ = self.0.resize(cols, rows);
+    }
+    fn output(&mut self, _: Duration) -> PtyOutput {
+        match self.0.poll() {
+            Ok(None) => PtyOutput::Exit(None),
+            Ok(Some(b)) if b.is_empty() => PtyOutput::Idle,
+            Ok(Some(b)) => PtyOutput::Data(b),
+            Err(e) => PtyOutput::Failed(e.to_string()),
+        }
+    }
+    fn close(&mut self) {} // Drop detaches the console. Never signal PID 1.
 }
