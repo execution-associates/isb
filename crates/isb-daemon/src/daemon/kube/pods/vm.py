@@ -38,14 +38,17 @@ def setup():
     # The VM itself holds the shared network namespace. No infra image,
     # extra address, user-mode network helper or published port is needed.
     podman('pod', 'create', '--infra=false', '--share=', '--name=isb-pod')
+    resolver = Path('/etc/resolv.conf').read_text()
+    if POD['search']:
+        resolver += '\nsearch ' + ' '.join(POD['search']) + '\n'
+    Path('resolv.conf').write_text(resolver)
     for item in POD['init'] + POD['apps']:
         spec = item['spec']
         args = ['create', '--pod=isb-pod', '--network=host', '--name', item['name'],
                 '--hostname', POD['host'].split('.')[0], '--log-driver=k8s-file',
                 '--log-opt', f"path={ROOT}/{item['name']}.log", '--log-opt=max-size=8mb',
                 '--pull=never']
-        for domain in POD['search']:
-            args.extend(['--dns-search', domain])
+        args.extend(['-v', f'{ROOT}/resolv.conf:/etc/resolv.conf:ro'])
         for flag, key in [('user', 'user'), ('workdir', 'working_dir'),
                           ('cpus', 'cpus'), ('memory', 'mem_limit')]:
             if spec[key]:
@@ -83,18 +86,18 @@ def bind(source, mount):
 
 def supervise(name, policy, started=None):
     attempts = 0
-    while not STOP.is_set():
+    while not STOP.is_set() and not Path('/run/isb-stopping').exists():
         log = Path(name + '.log')
         if attempts and log.exists():
             log.replace(name + '.previous')
         podman('start', name)
         now = int(time.time())
         publish(name, state='Running', restarts=attempts, started_at=now)
-        if started:
+        if started and not started.is_set():
             started.set()
         code = int(podman('wait', name))
         retry = policy == 'always' or (policy == 'on-failure' and code != 0)
-        if not retry or STOP.is_set():
+        if not retry or STOP.is_set() or Path('/run/isb-stopping').exists():
             publish(name, state='Failed' if code else 'Succeeded', restarts=attempts,
                     started_at=now, exit_code=code)
             return code
@@ -115,12 +118,28 @@ def run(pool):
                 while not started.wait(0.2):
                     if future.done():
                         future.result()
+                        return
                 sides.append(name)
+                if item['spec']['startup']:
+                    gate = Path('/run/isb-started-' + name)
+                    while True:
+                        if future.done():
+                            future.result()
+                            return
+                        row = json.loads(Path(name + '.json').read_bytes())
+                        if (row['state'] == 'Running' and gate.exists()
+                                and gate.read_text() == str(row['restarts'] + 1)):
+                            break
+                        time.sleep(0.2)
             elif supervise(name, 'no' if POD['restart'] == 'no' else 'on-failure'):
                 return
         apps = [pool.submit(supervise, item['name'], POD['restart']) for item in POD['apps']]
         for future in concurrent.futures.as_completed(apps):
             future.result()
+    except Exception:
+        STOP.set()
+        podman('pod', 'stop', '--time=1', 'isb-pod')
+        raise
     finally:
         STOP.set()
         for name in reversed(sides):

@@ -458,6 +458,28 @@ fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks, target: &Targe
             .as_ref()
             .is_none_or(|p| poll(w, sb, process, p, Role::Startup, target))
         {
+            // A restartable init with a startup probe holds the next init
+            // (or the apps) until this exact attempt passes startup.
+            if checks.startup.is_some()
+                && let Some(name) = &target.member
+            {
+                let path = format!("/run/isb-started-{name}");
+                if sb
+                    .client()
+                    .push_file(
+                        sb.name(),
+                        &path,
+                        process.to_string().as_bytes(),
+                        0,
+                        0,
+                        0o600,
+                    )
+                    .is_err()
+                {
+                    last = 0;
+                    continue;
+                }
+            }
             if let Some(p) = checks.readiness.clone() {
                 let weak = w.clone();
                 let handle = sb.clone();

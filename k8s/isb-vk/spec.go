@@ -38,7 +38,7 @@ type spec struct {
 	Hostname     string            `json:"hostname,omitempty"`
 	Subdomain    string            `json:"subdomain,omitempty"`
 	probes
-	Image        string            `json:"image"`
+	Image        string            `json:"image,omitempty"`
 	Entrypoint   []string          `json:"entrypoint,omitempty"`
 	Command      []string          `json:"command,omitempty"`
 	AppendArgs   bool              `json:"append_args,omitempty"`

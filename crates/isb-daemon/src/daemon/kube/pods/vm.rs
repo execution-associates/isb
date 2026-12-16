@@ -346,6 +346,7 @@ impl Pod {
 }
 pub(super) fn stop(client: &Client, name: &str, grace: u32) {
     if let Ok(sb) = Sandbox::get(client, name) {
+        let _ = client.push_file(name, "/run/isb-stopping", b"1", 0, 0, 0o600);
         let _ = sb.exec_with(
             [
                 "podman",
@@ -383,12 +384,29 @@ fn record(client: &Client, instance: &str, name: &str) -> Result<Value> {
     if data.is_empty() {
         return Ok(json!({"state":"Pending","restarts":0}));
     }
-    let row: Value =
-        serde_json::from_slice(&data).map_err(|_| Error::invalid("invalid pod VM record"))?;
-    if !row.is_object() {
-        return Err(Error::invalid("invalid pod VM record"));
+    // Never relay arbitrary guest fields to VK. One malformed row could
+    // otherwise make the entire pod_status response undecodable.
+    #[derive(Deserialize, Serialize)]
+    struct Record {
+        state: String,
+        restarts: i32,
+        started_at: i64,
+        exit_code: Option<i32>,
+        #[serde(default)]
+        message: String,
     }
-    Ok(row)
+    let row: Record =
+        serde_json::from_slice(&data).map_err(|_| Error::invalid("invalid pod VM record"))?;
+    if !matches!(
+        row.state.as_str(),
+        "Pending" | "Running" | "Succeeded" | "Failed"
+    ) || row.restarts < 0
+        || row.exit_code.is_some_and(|v| !(0..=255).contains(&v))
+        || !matches!(row.message.as_str(), "" | "CrashLoopBackOff")
+    {
+        return Err(Error::invalid("invalid pod VM state"));
+    }
+    Ok(json!(row))
 }
 fn generation(row: &Value) -> u64 {
     if row["state"] == "Running" {
@@ -411,6 +429,7 @@ pub(super) fn status(
     let mut ready = true;
     let mut done = true;
     let mut failed = false;
+    let mut init_failed = false;
     let mut initializing = false;
     let mut active = false;
     let running = i.status == "Running";
@@ -449,6 +468,7 @@ pub(super) fn status(
         }
         if !m.sidecar {
             failed |= row["state"] == "Failed";
+            init_failed |= m.init && row["state"] == "Failed";
             done &= row["state"] == "Succeeded" || row["state"] == "Failed";
         }
         if !m.init || m.sidecar {
@@ -459,7 +479,7 @@ pub(super) fn status(
         }
         rows.push(row);
     }
-    let phase = if error || (failed && (done || initializing)) || i.status == "Stopped" {
+    let phase = if error || init_failed || (failed && done) || i.status == "Stopped" {
         "Failed"
     } else if done {
         "Succeeded"
@@ -471,7 +491,7 @@ pub(super) fn status(
     let cfg = &i.config;
     Ok(
         json!({"name":cfg.get(NAME),"namespace":cfg.get(NS),"uid":cfg.get(UID),
-            "instance":i.name,"phase":phase,"ready":ready && phase=="Running","initializing":initializing,
+            "instance":i.name,"phase":phase,"ready":ready && phase=="Running","initializing":initializing && !done && !active,
             "ip":i.devices.get("eth0").and_then(|n|n.get("ipv4.address")),
             "started_at":raw["last_used_at"].as_str().and_then(crate::history::rfc3339_ms).unwrap_or(0)/1000,
             "containers":rows,"message":message}),
@@ -502,9 +522,11 @@ pub(super) fn logs(client: &Client, instance: &str, raw: &Value, a: &Logs) -> Re
     let cutoff = a.since.as_deref().map(since_cutoff).transpose()?;
     let mut lines = Vec::new();
     let mut offset = 0;
+    let cursor = a.cursor.filter(|c| *c <= data.len() as u64).unwrap_or(0);
+    let mut partial = String::new();
     for line in data.split_inclusive(|b| *b == b'\n') {
         offset += line.len() as u64;
-        if offset <= a.cursor.unwrap_or(0) {
+        if offset <= cursor {
             continue;
         }
         let text = String::from_utf8_lossy(line);
@@ -515,14 +537,22 @@ pub(super) fn logs(client: &Client, instance: &str, raw: &Value, a: &Logs) -> Re
         if cutoff.is_some_and(|t| time < t) {
             continue;
         }
-        if let Some(content) = parts.nth(2) {
-            let msg = content.trim_end_matches('\n');
+        let _stream = parts.next();
+        if let (Some(tag), Some(content)) = (parts.next(), parts.next()) {
+            partial.push_str(content.trim_end_matches('\n'));
+            if tag == "P" {
+                continue;
+            }
+            let msg = std::mem::take(&mut partial);
             lines.push(if a.timestamps {
                 format!("{} {msg}", crate::cron::rfc3339(time / 1000))
             } else {
-                msg.into()
+                msg
             });
         }
+    }
+    if !partial.is_empty() {
+        lines.push(partial);
     }
     if a.cursor.is_none() {
         lines.drain(..lines.len().saturating_sub(a.tail.unwrap_or(5000).min(5000)));
