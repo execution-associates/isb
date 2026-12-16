@@ -78,7 +78,7 @@ fn cluster_ip_spreads_drains_and_refuses() {
     if !common::enabled() {
         return;
     }
-    let org = common::isolated_test_org();
+    let org = common::create_test_org(false);
     let base = Client::new();
     let client = isb::org::client(&base, &org);
     let vip = worker(&base, &client, &org);

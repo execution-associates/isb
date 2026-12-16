@@ -28,12 +28,8 @@ pub fn test_org() -> isb::org::OrgId {
     create_test_org(true)
 }
 
-/// Keep a standalone integration run confined to its own org.
-pub fn isolated_test_org() -> isb::org::OrgId {
-    create_test_org(false)
-}
-
-fn create_test_org(sweep: bool) -> isb::org::OrgId {
+/// Pass false for a standalone run confined to its own org.
+pub fn create_test_org(sweep: bool) -> isb::org::OrgId {
     static ORG: std::sync::OnceLock<isb::org::OrgId> = std::sync::OnceLock::new();
     ORG.get_or_init(|| {
         let pid = std::process::id();
