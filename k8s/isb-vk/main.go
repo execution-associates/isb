@@ -84,7 +84,7 @@ func run(ctx context.Context) error {
 		p.volumes.accounts = cfg.Client.CoreV1()
 		p.volumes.kube = cfg.Client
 		cfg.SkipDownwardAPIResolution = true
-		cfg.Handler = keepZeroTail(mux)
+		cfg.Handler = kubeletAuth(cfg.Client, *cn, keepZeroTail(mux))
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
 		return p.services.start(ctx, cfg.Client, p.client)
@@ -96,12 +96,7 @@ func run(ctx context.Context) error {
 		return p.watchVolumes(ctx, cfg)
 	}),
 		nodeutil.AttachProviderRoutes(mux), nodeutil.WithTLSConfig(nodeutil.WithKeyPairFromPath(*cert, *key), nodeutil.WithCAFromPath(*ca), func(cfg *tls.Config) error {
-			cfg.VerifyConnection = func(state tls.ConnectionState) error {
-				if len(state.VerifiedChains) == 0 || state.PeerCertificates[0].Subject.CommonName != *cn {
-					return fmt.Errorf("expected API server client %q", *cn)
-				}
-				return nil
-			}
+			cfg.ClientAuth = tls.VerifyClientCertIfGiven
 			return nil
 		}))
 	if err != nil {

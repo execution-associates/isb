@@ -10,11 +10,9 @@ import (
 	"strings"
 	"time"
 
-	dto "github.com/prometheus/client_model/go"
 	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
 	"k8s.io/client-go/util/exec"
-	stats "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
 )
 
 func (p *provider) instance(ctx context.Context, ns, name, container string) (string, error) {
@@ -165,10 +163,4 @@ func (p *provider) PortForward(ctx context.Context, ns, name string, port int32,
 	default:
 	}
 	return err
-}
-func (*provider) GetStatsSummary(context.Context) (*stats.Summary, error) {
-	return nil, errors.ErrUnsupported
-}
-func (*provider) GetMetricsResource(context.Context) ([]*dto.MetricFamily, error) {
-	return nil, errors.ErrUnsupported
 }

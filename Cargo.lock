@@ -1412,6 +1412,7 @@ dependencies = [
  "isb-egress",
  "isb-server",
  "libc",
+ "rcgen",
  "ring",
  "rustix 1.1.6",
  "rustls",

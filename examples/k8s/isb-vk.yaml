@@ -1,3 +1,4 @@
+# Kubernetes review permissions for vk-config are in isb-vk-rbac.yaml.
 name: vk
 secrets:
   vk-token: {external: true}

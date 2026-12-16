@@ -72,7 +72,7 @@ Operators run as pods and talk to the API like anywhere else.
 | PVC (StorageClass `isb`) | isb named volume provisioned by isb-vk for one pod at a time (RWO or RWOP). Restricted instances have separate ID maps, so RWX is refused |
 | `status.podIP` | the instance's address on the org bridge |
 | `kubectl logs` / `exec` / `cp` | isb's instance logs and exec websocket |
-| `kubectl top`, HPA | `/stats/summary` from isb metrics, read by metrics-server |
+| `kubectl top`, HPA | `/metrics/resource` for metrics-server and `/stats/summary` |
 
 ### isb-side change: a `pod` instance kind
 
@@ -118,7 +118,8 @@ whole CPUs and decimal bytes respectively.
     `http_get` (`{port, path, scheme, headers}` with optional path `/`, scheme
     `HTTP` or `HTTPS`, and header pairs), or `tcp_socket` (port number).
     The daemon connects directly to the pod IP, with no host override or
-    redirect following. HTTPS requires a trusted certificate for the IP.
+    redirect following. Like kubelet, HTTPS probes skip certificate chain
+    and hostname validation for this pinned pod IP.
     Integer `initial_delay_seconds`, `period_seconds`, `timeout_seconds`,
     `failure_threshold`, `success_threshold` default to 0, 10, 1, 3, 1.
     Only readiness permits more than one consecutive success. Startup gates
@@ -160,6 +161,14 @@ not an error.
   `CrashLoopBackOff`. The provider maps this to a running pod with a waiting
   container. `on-failure` retries only nonzero exits, `always` retries all
   exits and `no` never retries.
+
+**`pod_metrics`** (viewer). `{}` returns `{timestamp_ms, pods: [{namespace, name, uid, started_at, cpu_ns, memory_bytes}]}`.
+One project-scoped Incus snapshot covers running app instances owned by the
+caller identity, excluding init stages and instances missing counters. The
+sample time is Unix milliseconds and the instance start is Unix seconds.
+CPU is cumulative core nanoseconds since instance start. Incus memory usage
+provides the working set estimate. isb-vk matches the UID to its cached
+container name for `/stats/summary` and `/metrics/resource`.
 
 **`pod_logs`** (viewer). `{name, namespace?, tail?, since?, timestamps?, previous?, follow?}` returns
 `{lines: [..]}` with the main process's stdout and stderr as an array of

@@ -4,7 +4,7 @@ use super::*;
 use crate::volume;
 use std::collections::BTreeSet;
 
-const INDEX: &str = "user.isb.pod.index";
+pub(super) const INDEX: &str = "user.isb.pod.index";
 const CONTAINER: &str = "user.isb.pod.container";
 const EMPTY: &str = "user.isb.pod.empty";
 
