@@ -63,6 +63,8 @@ pub struct TermRequest {
     pub rows: u16,
     /// Run this instead of a login shell.
     pub command: Option<TermCommand>,
+    pub attach: bool,
+    pub pipes: bool,
 }
 
 /// A command to run on the terminal, as the exec tools take one.
@@ -84,6 +86,12 @@ impl TermRequest {
             (None, None) => format!("app={}", self.app),
         };
         q.push_str(&format!("&cols={}&rows={}", self.cols, self.rows));
+        if self.attach {
+            q.push_str("&attach=1")
+        }
+        if self.pipes {
+            q.push_str("&pipes=1")
+        }
         if let Some(n) = self.slot {
             q.push_str(&format!("&slot={n}"));
         }
@@ -129,6 +137,9 @@ impl TermRequest {
             args["cwd"] = json!(c.cwd);
             args["env"] = json!(c.env.keys().collect::<Vec<_>>());
         }
+        if self.attach {
+            args["attach"] = json!(true)
+        }
         args
     }
 
@@ -136,6 +147,9 @@ impl TermRequest {
     /// `sandbox_exec`'s; a command, that of the exec tool that would run it
     /// without a terminal.
     pub fn tool(&self) -> &'static str {
+        if self.attach {
+            return "instance_exec";
+        }
         match (&self.command, &self.instance, &self.stack) {
             (None, _, _) => "sandbox_exec",
             (Some(_), Some(_), _) => "instance_exec",
@@ -179,6 +193,7 @@ pub enum PtyOutput {
 
 /// A pseudo-terminal the bridge drives.
 pub trait Pty: Send {
+    fn eof(&mut self) {}
     fn input(&mut self, data: &[u8]) -> crate::Result<()>;
     fn resize(&mut self, cols: u16, rows: u16);
     fn output(&mut self, wait: Duration) -> PtyOutput;
@@ -379,14 +394,25 @@ pub fn term_request(req: &Request) -> std::result::Result<TermRequest, String> {
         Some(_) if instance.is_some() => return Err("slot= is for apps and stacks".into()),
         Some(_) => Some(num("slot", 1, 1000, 1)?),
     };
+    let command = term_command(req)?;
+    let attach = num("attach", 0, 1, 0)? == 1;
+    let pipes = num("pipes", 0, 1, 0)? == 1;
+    if attach && (instance.is_none() || command.is_some()) {
+        return Err("attach needs instance without argv".into());
+    }
+    if pipes && command.is_none() {
+        return Err("pipes needs argv".into());
+    }
     Ok(TermRequest {
+        attach,
+        pipes,
         app,
         stack,
         slot,
         instance,
         cols: num("cols", 2, 1000, 80)? as u16,
         rows: num("rows", 2, 1000, 24)? as u16,
-        command: term_command(req)?,
+        command,
     })
 }
 
@@ -528,6 +554,9 @@ pub fn bridge(
             Ok(Message::Text(t)) => {
                 last = Instant::now();
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                    if v["type"] == "eof" {
+                        pty.eof();
+                    }
                     if v["type"] == "resize" {
                         let n = |k: &str| v[k].as_u64().map(|x| x.clamp(2, 1000) as u16);
                         if let (Some(c), Some(r)) = (n("cols"), n("rows")) {
@@ -733,7 +762,18 @@ mod tests {
         assert_eq!(t.target(), "box-1");
         let t = term_request(&req("app=web", &[])).unwrap();
         assert_eq!((t.slot, t.cols, t.rows), (None, 80, 24));
+        for q in [
+            "instance=pod-demo&attach=1",
+            "instance=pod-demo&argv=cat&pipes=1",
+        ] {
+            let t = term_request(&req(q, &[])).unwrap();
+            assert_eq!(t.tool(), "instance_exec");
+            assert_eq!(term_request(&req(&t.query(), &[])).unwrap(), t);
+        }
         for bad in [
+            "app=x&attach=1",
+            "instance=x&argv=sh&attach=1",
+            "instance=x&pipes=1",
             "",
             "app=",
             "app=../x",

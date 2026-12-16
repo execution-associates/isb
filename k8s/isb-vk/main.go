@@ -65,7 +65,7 @@ func run(ctx context.Context) error {
 	}, func(cfg *nodeutil.NodeConfig) error {
 		p.volumes.accounts = cfg.Client.CoreV1()
 		cfg.SkipDownwardAPIResolution = true
-		cfg.Handler = mux
+		cfg.Handler = keepZeroTail(mux)
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
 		return nil

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,22 +30,28 @@ func (p *provider) instance(ctx context.Context, ns, name, container string) (st
 }
 
 func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container string, o api.ContainerLogOpts) (io.ReadCloser, error) {
-	if o.Follow || o.Previous || o.Timestamps {
-		return nil, errdefs.InvalidInput("isb does not support follow, previous or timestamps")
-	}
 	instance, err := p.instance(ctx, ns, name, container)
 	if err != nil {
 		return nil, err
 	}
 	args := map[string]any{"name": instance}
-	if o.Tail > 0 {
+	if o.Tail > 0 || ctx.Value(zeroTailKey{}) == true {
 		args["tail"] = o.Tail
 	}
 	if !o.SinceTime.IsZero() {
-		o.SinceSeconds = max(1, int(time.Since(o.SinceTime).Seconds())+1)
-	}
-	if o.SinceSeconds > 0 {
+		args["since"] = o.SinceTime.UTC().Format(time.RFC3339Nano)
+	} else if o.SinceSeconds > 0 {
 		args["since"] = fmt.Sprintf("%ds", o.SinceSeconds)
+	}
+	if o.Timestamps {
+		args["timestamps"] = true
+	}
+	if o.Previous {
+		args["previous"] = true
+	}
+	if o.Follow {
+		args["follow"] = true
+		return p.followLogs(ctx, args, o.LimitBytes)
 	}
 	var result struct{ Lines []string }
 	if err = p.call(ctx, "pod_logs", args, &result); err != nil {
@@ -64,8 +72,11 @@ func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container str
 }
 
 func (p *provider) RunInContainer(ctx context.Context, ns, name, container string, cmd []string, a api.AttachIO) error {
+	if len(cmd) == 0 || cmd[0] == "" {
+		return errdefs.InvalidInput("missing command")
+	}
 	if a.TTY() || a.Stdin() != nil {
-		return errdefs.InvalidInput("isb exec does not support TTY or stdin")
+		return p.terminal(ctx, ns, name, container, cmd, a)
 	}
 	instance, err := p.instance(ctx, ns, name, container)
 	if err != nil {
@@ -105,11 +116,55 @@ func (p *provider) RunInContainer(ctx context.Context, ns, name, container strin
 	return nil
 }
 
-func (*provider) AttachToContainer(context.Context, string, string, string, api.AttachIO) error {
-	return errors.ErrUnsupported
+func (p *provider) AttachToContainer(ctx context.Context, ns, name, container string, a api.AttachIO) error {
+	return p.terminal(ctx, ns, name, container, nil, a)
 }
-func (*provider) PortForward(context.Context, string, string, int32, io.ReadWriteCloser) error {
-	return errors.ErrUnsupported
+func (p *provider) PortForward(ctx context.Context, ns, name string, port int32, stream io.ReadWriteCloser) error {
+	if port < 1 || port > 65535 {
+		return errdefs.InvalidInput("invalid port")
+	}
+	pod, err := p.GetPod(ctx, ns, name)
+	if err != nil {
+		return err
+	}
+	row, err := p.lookup(ctx, pod)
+	if err != nil {
+		return err
+	}
+	if net.ParseIP(row.IP) == nil || row.Phase != "Running" {
+		return errdefs.InvalidInput("pod has no running IP")
+	}
+	conn, err := (&net.Dialer{Timeout: 30 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(row.IP, strconv.Itoa(int(port))))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	defer stream.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close(); stream.Close() })
+	defer stop()
+	// Keep reading replies when the client half-closes its request.
+	sent := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(conn, stream)
+		sent <- err
+		if err != nil {
+			conn.Close()
+		} else {
+			conn.(*net.TCPConn).CloseWrite()
+		}
+	}()
+	_, err = io.Copy(stream, conn)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	select {
+	case sendErr := <-sent:
+		if sendErr != nil {
+			return sendErr
+		}
+	default:
+	}
+	return err
 }
 func (*provider) GetStatsSummary(context.Context) (*stats.Summary, error) {
 	return nil, errors.ErrUnsupported

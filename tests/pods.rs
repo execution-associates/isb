@@ -74,6 +74,30 @@ fn nginx_pod() {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
+    let initial = call(
+        "pod_logs",
+        json!({"name":name,"follow":true,"timestamps":true,"tail":1}),
+    );
+    assert_eq!(initial["done"], false);
+    let line = initial["lines"][0].as_str().unwrap();
+    assert!(isb::history::rfc3339_ms(line.split_once(' ').unwrap().0).is_some());
+    let next = call(
+        "pod_logs",
+        json!({"name":name,"follow":true,"cursor":initial["cursor"],"run":initial["run"]}),
+    );
+    assert!(next["cursor"].as_u64() >= initial["cursor"].as_u64());
+    assert_eq!(next["run"], initial["run"]);
+    // Attach to the existing console and detach without replacing nginx.
+    let mut console = client.attach_console(name, 80, 24).unwrap();
+    console.resize(90, 30).unwrap();
+    drop(console);
+    assert_eq!(sb.info().unwrap().status, "Running");
+    sb.restart().unwrap();
+    let previous = call(
+        "pod_logs",
+        json!({"name":name,"previous":true,"timestamps":true}),
+    );
+    assert!(previous["lines"].as_array().unwrap().contains(&json!(line)));
     for args in [
         json!({"name":name, "grace_seconds":5}),
         json!({"name":"web", "namespace":"demo"}),

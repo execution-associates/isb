@@ -156,6 +156,15 @@ names the tool, and `x-isb-browser-only` says why there is none. The web UI's ty
 snapshot in `web/openapi.json`, and the tool calls and identity calls both
 go through it.
 
+## Pod logs
+
+`POST /orgs/<org>/api/v1/tools/pod_logs` with `follow: true` streams
+`text/event-stream`. Each `data` field holds JSON with `lines` and `done`.
+The first event applies `tail`. The stream ends when the process exits or
+restarts, the connection closes, or the session reaches eight hours. A
+failure after the first event sends `error`. `previous: true` selects the
+last retained attempt and ends after the first event.
+
 ## Events
 
 `GET /api/v1/events` is a stream of server-sent events: deploys, rollouts,
@@ -190,6 +199,14 @@ With `argv=` it runs a command instead of a shell, as the exec tools do
 order, each percent-encoded, with `user=`, `cwd=` and `env=KEY=VALUE`
 (repeatable) as `app_exec` takes them. At most 1024 arguments and 128
 variables; `TERM` is `xterm-256color` unless `env=` sets it.
+
+With `instance=NAME&attach=1`, the websocket connects to a running pod's
+Incus console under `instance_exec` permission. Input and resize reach the
+existing console, output merges both streams, and closing detaches. Omit
+`argv` for attach. With `argv` and `pipes=1`, the command runs without a
+pseudo-terminal. Server binary frames start with byte 1 for stdout or 2 for
+stderr. Client binary frames contain raw stdin and a text frame with
+`{"type":"eof"}` closes stdin.
 
 - **Who**: the caller signs in as for any tool and is admitted as if calling
   `sandbox_exec` in the org (a command: `app_exec`, `stack_exec` or
