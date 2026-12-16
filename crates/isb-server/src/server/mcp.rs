@@ -598,6 +598,7 @@ impl Endpoint {
         caller: &Caller,
         scope: Option<&crate::org::OrgId>,
         origin: &crate::audit::Origin,
+        admitted: impl FnOnce(&Tool, &Value),
     ) -> Option<crate::Result<Value>> {
         // As sent, but in the org an org-bound endpoint acts in, so a
         // refusal is filed under the org it was aimed at.
@@ -626,6 +627,7 @@ impl Endpoint {
                 return Some(Err(e));
             }
         };
+        admitted(tool, &args);
         let kept = self.hooks.audit.as_ref().map(|_| args.clone());
         let r = run(tool, args, caller);
         if let (Some(a), Some(kept)) = (&self.hooks.audit, &kept) {
@@ -1075,7 +1077,7 @@ impl Endpoint {
                     Some(_) => return bad("arguments must be an object"),
                 };
                 // A tool hidden by policy does not exist for this listener.
-                match self.call_audited(name, args, caller, scope, origin) {
+                match self.call_audited(name, args, caller, scope, origin, |_, _| {}) {
                     Some(r) => Ok(tool_result(r)),
                     None => Err((INVALID_PARAMS, format!("unknown tool: {name}"))),
                 }

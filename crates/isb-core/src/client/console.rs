@@ -58,10 +58,10 @@ CREATE TABLE IF NOT EXISTS chunk_times (
     project TEXT NOT NULL, instance TEXT NOT NULL, pos INTEGER NOT NULL,
     collected INTEGER NOT NULL, run TEXT, PRIMARY KEY(project, instance, pos)
 );
-CREATE TRIGGER IF NOT EXISTS chunk_insert AFTER INSERT ON chunks BEGIN
+CREATE TRIGGER IF NOT EXISTS chunk_insert AFTER INSERT ON chunks WHEN NEW.instance GLOB 'pod-*' BEGIN
     INSERT INTO chunk_times(project,instance,pos,collected) VALUES(NEW.project,NEW.instance,NEW.pos,NEW.at);
 END;
-CREATE TRIGGER IF NOT EXISTS chunk_delete AFTER DELETE ON chunks BEGIN
+CREATE TRIGGER IF NOT EXISTS chunk_delete AFTER DELETE ON chunks WHEN OLD.instance GLOB 'pod-*' BEGIN
     DELETE FROM chunk_times WHERE project=OLD.project AND instance=OLD.instance AND pos=OLD.pos;
 END;
 ";
@@ -311,23 +311,23 @@ mod tests {
     #[test]
     fn pod_runs_keep_collection_times_and_offsets() {
         let (_d, mut c) = db();
-        add(&mut c, "web", b"one", false, 1);
+        add(&mut c, "pod-web", b"one", false, 1);
         assert_eq!(
-            chunks(&mut c, "p", "web", "a", false, 0, 6).unwrap(),
+            chunks(&mut c, "p", "pod-web", "a", false, 0, 6).unwrap(),
             vec![(1, b"one".to_vec())]
         );
-        add(&mut c, "web", b"", false, 5);
-        add(&mut c, "web", b"two", false, 6);
+        add(&mut c, "pod-web", b"", false, 5);
+        add(&mut c, "pod-web", b"two", false, 6);
         assert_eq!(
-            chunks(&mut c, "p", "web", "b", true, 0, 6).unwrap(),
+            chunks(&mut c, "p", "pod-web", "b", true, 0, 6).unwrap(),
             vec![(1, b"one".to_vec())]
         );
         assert_eq!(
-            chunks(&mut c, "p", "web", "b", false, 3, 6).unwrap(),
+            chunks(&mut c, "p", "pod-web", "b", false, 3, 6).unwrap(),
             vec![(6, b"two".to_vec())]
         );
         assert!(
-            chunks(&mut c, "p", "web", "b", false, 6, 6)
+            chunks(&mut c, "p", "pod-web", "b", false, 6, 6)
                 .unwrap()
                 .is_empty()
         );

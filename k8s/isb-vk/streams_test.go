@@ -189,6 +189,7 @@ func TestCloseQuietFollower(t *testing.T) {
 	defer cancel()
 	p := streamProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
+		io.Copy(io.Discard, r.Body)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 		close(closed)

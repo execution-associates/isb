@@ -35,19 +35,18 @@ impl Endpoint {
             }
         };
         let origin = origin(req, &caller, false);
-        let follow = name == "pod_logs" && args["follow"] == true;
-        let follow_args = follow.then(|| args.clone());
-        match self.call_audited(name, args, &caller, scope, &origin) {
-            Some(Ok(first)) if follow => {
-                // Keep the authorized, org-bound arguments for the entire stream.
-                let (tool, args) = match self.admit(name, follow_args.unwrap(), &caller, scope) {
-                    Ok(pair) => pair,
-                    Err(Admit::Refused(e)) => return error_response(&e),
-                    Err(Admit::Unknown) => return rest_error(404, "not_found", "unknown tool"),
-                };
-                pod_events(tool.handler.clone(), caller, args, first)
+        // Capture the authorized org binding once, exactly as the first page sees it.
+        let mut follow = None;
+        let result = self.call_audited(name, args, &caller, scope, &origin, |tool, authorized| {
+            if name == "pod_logs" && authorized["follow"] == true {
+                follow = Some((tool.handler.clone(), authorized.clone()));
             }
-            Some(Ok(v)) => Response::json(200, &json!({"result": v})),
+        });
+        match result {
+            Some(Ok(first)) => match follow {
+                Some((handler, args)) => pod_events(handler, caller, args, first),
+                None => Response::json(200, &json!({"result":first})),
+            },
             Some(Err(e)) => error_response(&e),
             None => rest_error(404, "not_found", &format!("unknown tool: {name}")),
         }
