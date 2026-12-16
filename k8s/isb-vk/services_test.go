@@ -15,20 +15,30 @@ import (
 )
 
 func servicePair(ns, name, ip string, port, target int32) (*v1.Service, *discovery.EndpointSlice) {
-	svc := &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: v1.ServiceSpec{Ports: []v1.ServicePort{{Name: "http-api", Port: port}}}}
+	svc := &v1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: v1.ServiceSpec{ClusterIP: "10.0.0.194", Ports: []v1.ServicePort{{Name: "http-api", Port: port}}}}
 	es := &discovery.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: name + "-1", Namespace: ns, Labels: map[string]string{discovery.LabelServiceName: name}}, AddressType: discovery.AddressTypeIPv4, Ports: []discovery.EndpointPort{{Name: new("http-api"), Port: &target}}, Endpoints: []discovery.Endpoint{{Addresses: []string{ip}}}}
 	return svc, es
 }
 
 func TestServiceRecordsAndLinks(t *testing.T) {
-	api, ka := servicePair("default", "kubernetes", "10.0.0.1", 443, 6443)
+	api, ka := servicePair("default", "kubernetes", "10.0.0.7", 443, 6443)
+	api.Spec.ClusterIP = "10.0.0.193"
 	svc, es := servicePair("team", "my-db", "10.0.0.3", 80, 8080)
-	es.Endpoints[0].Hostname = new("db-0")
+	headless := svc.DeepCopy()
+	headless.Name = "headless"
+	headless.Spec.ClusterIP = v1.ClusterIPNone
+	hs := es.DeepCopy()
+	hs.Labels[discovery.LabelServiceName] = headless.Name
+	hs.Endpoints[0].Hostname = new("db-0")
 	es.Endpoints = append(es.Endpoints, discovery.Endpoint{Addresses: []string{"10.0.0.2"}, Conditions: discovery.EndpointConditions{Ready: new(false)}})
 	second := es.DeepCopy()
-	second.Endpoints = []discovery.Endpoint{{Addresses: []string{"10.0.0.4", "10.0.0.3"}}}
-	view := snapshot([]any{api, svc}, []any{second, es, ka})
-	for name, want := range map[string][]string{"my-db.team.svc.cluster.local": {"10.0.0.3", "10.0.0.4"}, "db-0.my-db.team.svc.cluster.local": {"10.0.0.3"}, "kubernetes.default.svc.cluster.local": {"10.0.0.1"}} {
+	second.Endpoints = []discovery.Endpoint{{Addresses: []string{"10.0.0.4", "10.1.0.3"}}}
+	second.Ports[0].Port = new(int32(8081))
+	view := snapshot([]any{api, svc, headless}, []any{second, es, ka, hs})
+	if len(view.vips) != 2 || !slices.Equal(view.vips[1].Ports[0].Backends, []vipBackend{{"10.0.0.4", 8081}, {"10.0.0.3", 8080}}) {
+		t.Fatalf("routes: %+v", view.vips)
+	}
+	for name, want := range map[string][]string{"my-db.team.svc.cluster.local": {"10.0.0.194"}, "headless.team.svc.cluster.local": {"10.0.0.3"}, "db-0.headless.team.svc.cluster.local": {"10.0.0.3"}, "kubernetes.default.svc.cluster.local": {"10.0.0.193"}} {
 		if !slices.Equal(view.records[name], want) {
 			t.Fatalf("%s: %v", name, view.records)
 		}
@@ -37,7 +47,7 @@ func TestServiceRecordsAndLinks(t *testing.T) {
 	s.current.Store(view)
 	pod := examplePod()
 	env := s.env(pod)
-	for key, want := range map[string]string{"KUBERNETES_SERVICE_HOST": "10.0.0.1", "KUBERNETES_SERVICE_PORT": "6443", "MY_DB_PORT": "tcp://10.0.0.3:8080", "MY_DB_PORT_80_TCP_ADDR": "10.0.0.3", "MY_DB_SERVICE_PORT_HTTP_API": "8080"} {
+	for key, want := range map[string]string{"KUBERNETES_SERVICE_HOST": "10.0.0.193", "KUBERNETES_SERVICE_PORT": "443", "MY_DB_PORT": "tcp://10.0.0.194:80", "MY_DB_PORT_80_TCP_ADDR": "10.0.0.194", "MY_DB_SERVICE_PORT_HTTP_API": "80"} {
 		if env[key] != want {
 			t.Errorf("%s = %q, want %q", key, env[key], want)
 		}
@@ -48,7 +58,7 @@ func TestServiceRecordsAndLinks(t *testing.T) {
 		t.Fatalf("explicit env: %v %v", got.Env, err)
 	}
 	pod.Spec.EnableServiceLinks = new(false)
-	if env := s.env(pod); len(env) != 2 || env["KUBERNETES_SERVICE_PORT"] != "6443" {
+	if env := s.env(pod); len(env) != 2 || env["KUBERNETES_SERVICE_PORT"] != "443" {
 		t.Fatal(env)
 	}
 	pod.Spec.EnableServiceLinks = nil
@@ -62,13 +72,23 @@ func TestServiceWatch(t *testing.T) {
 	ctx := t.Context()
 	svc, es := servicePair("team", "db", "10.0.0.3", 80, 8080)
 	k := fake.NewSimpleClientset(svc, es)
-	updates := make(chan map[string][]string, 10)
+	updates := make(chan []serviceVIP, 10)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Records map[string][]string }
-		if r.URL.Path != "/pod_dns_set" || json.NewDecoder(r.Body).Decode(&req) != nil {
-			t.Error("bad snapshot request")
+		switch r.URL.Path {
+		case "/service_vip_set":
+			var req struct{ Services []serviceVIP }
+			if json.NewDecoder(r.Body).Decode(&req) != nil || req.Services == nil {
+				t.Error("invalid VIP snapshot")
+			}
+			updates <- req.Services
+		case "/pod_dns_set":
+			var req struct{ Records map[string][]string }
+			if json.NewDecoder(r.Body).Decode(&req) != nil || (len(req.Records) > 0 && !slices.Equal(req.Records["db.team.svc.cluster.local"], []string{"10.0.0.194"})) {
+				t.Error("invalid DNS snapshot")
+			}
+		default:
+			t.Error(r.URL.Path)
 		}
-		updates <- req.Records
 		w.Write([]byte(`{"result":{}}`))
 	}))
 	defer server.Close()
@@ -81,8 +101,15 @@ func TestServiceWatch(t *testing.T) {
 		timeout := time.After(5 * time.Second)
 		for {
 			select {
-			case records := <-updates:
-				if slices.Equal(records["db.team.svc.cluster.local"], want) {
+			case routes := <-updates:
+				var got []string
+				if len(routes) > 0 {
+					got = append(got, routes[0].IP)
+					for _, b := range routes[0].Ports[0].Backends {
+						got = append(got, b.IP)
+					}
+				}
+				if slices.Equal(got, want) {
 					return
 				}
 			case <-timeout:
@@ -90,12 +117,17 @@ func TestServiceWatch(t *testing.T) {
 			}
 		}
 	}
-	wait("10.0.0.3")
+	wait("10.0.0.194", "10.0.0.3")
 	es.Endpoints[0].Addresses = []string{"10.0.0.5"}
 	if _, err := k.DiscoveryV1().EndpointSlices("team").Update(ctx, es, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	wait("10.0.0.5")
+	wait("10.0.0.194", "10.0.0.5")
+	es.Endpoints[0].Conditions.Ready = new(false)
+	if _, err := k.DiscoveryV1().EndpointSlices("team").Update(ctx, es, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	wait("10.0.0.194")
 	if err := k.CoreV1().Services("team").Delete(ctx, "db", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}

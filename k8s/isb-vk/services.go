@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ import (
 const clusterSuffix = "svc.cluster.local"
 
 type serviceSnapshot struct {
+	vips    []serviceVIP
 	records map[string][]string
 	links   map[string]map[string]string
 	api     map[string]string
@@ -53,6 +55,9 @@ func (s *services) start(ctx context.Context, k kubernetes.Interface, c client) 
 	}
 	refresh := func() error {
 		view := snapshot(svcs.GetStore().List(), endpoints.GetStore().List())
+		if err := c.call(ctx, "service_vip_set", map[string]any{"services": view.vips}, nil); err != nil {
+			return err
+		}
 		if err := c.call(ctx, "pod_dns_set", map[string]any{"records": view.records}, nil); err != nil {
 			return err
 		}
@@ -63,17 +68,21 @@ func (s *services) start(ctx context.Context, k kubernetes.Interface, c client) 
 		return err
 	}
 	go func() {
+		// Reinstall routes after replacement of the stack worker.
+		replay := time.NewTicker(30 * time.Second)
+		defer replay.Stop()
 		var retry <-chan time.Time
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-changed:
+			case <-replay.C:
 			case <-retry:
 			}
 			retry = nil
 			if err := refresh(); err != nil {
-				log.Printf("publishing Service DNS: %v", err)
+				log.Printf("publishing Services: %v", err)
 				retry = time.After(5 * time.Second)
 			}
 		}
@@ -82,7 +91,7 @@ func (s *services) start(ctx context.Context, k kubernetes.Interface, c client) 
 }
 
 func snapshot(services, slicesIn []any) *serviceSnapshot {
-	v := &serviceSnapshot{records: map[string][]string{}, links: map[string]map[string]string{}, api: map[string]string{}}
+	v := &serviceSnapshot{vips: []serviceVIP{}, records: map[string][]string{}, links: map[string]map[string]string{}, api: map[string]string{}}
 	byService := map[string][]*discovery.EndpointSlice{}
 	for _, obj := range slicesIn {
 		es := obj.(*discovery.EndpointSlice)
@@ -96,30 +105,30 @@ func snapshot(services, slicesIn []any) *serviceSnapshot {
 		svc := obj.(*v1.Service)
 		key := svc.Namespace + "/" + svc.Name
 		fqdn := svc.Name + "." + svc.Namespace + "." + clusterSuffix
-		// Links have to reach a real backend port until the bridge has VIPs.
-		var chosen string
-		var ports []discovery.EndpointPort
-		for _, es := range byService[key] {
-			for _, ep := range es.Endpoints {
-				if ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
-					continue
-				}
-				for _, addr := range ep.Addresses {
-					v.records[fqdn] = append(v.records[fqdn], addr)
+		if svc.Spec.Type == v1.ServiceTypeExternalName {
+			continue
+		}
+		if svc.Spec.ClusterIP == v1.ClusterIPNone {
+			for _, es := range byService[key] {
+				for _, ep := range es.Endpoints {
+					if ep.Conditions.Ready != nil && !*ep.Conditions.Ready {
+						continue
+					}
+					v.records[fqdn] = append(v.records[fqdn], ep.Addresses...)
 					if ep.Hostname != nil && *ep.Hostname != "" {
 						name := *ep.Hostname + "." + fqdn
-						v.records[name] = append(v.records[name], addr)
-					}
-					if chosen == "" || addr < chosen {
-						chosen = addr
-						ports = es.Ports
+						v.records[name] = append(v.records[name], ep.Addresses...)
 					}
 				}
 			}
-		}
-		if chosen == "" {
 			continue
 		}
+		ip, err := netip.ParseAddr(svc.Spec.ClusterIP)
+		if err != nil || !ip.Is4() {
+			continue
+		}
+		v.records[fqdn] = []string{svc.Spec.ClusterIP}
+		v.vips = append(v.vips, serviceRoutes(svc, ip, byService[key]))
 		if v.links[svc.Namespace] == nil {
 			v.links[svc.Namespace] = map[string]string{}
 		}
@@ -127,7 +136,7 @@ func snapshot(services, slicesIn []any) *serviceSnapshot {
 		if key == "default/kubernetes" {
 			env = v.api
 		}
-		addLinks(env, svc, chosen, ports)
+		addLinks(env, svc, svc.Spec.ClusterIP)
 	}
 	for name, addrs := range v.records {
 		slices.Sort(addrs)
@@ -138,28 +147,14 @@ func snapshot(services, slicesIn []any) *serviceSnapshot {
 
 func envName(s string) string { return strings.ToUpper(strings.ReplaceAll(s, "-", "_")) }
 
-func addLinks(env map[string]string, svc *v1.Service, host string, ports []discovery.EndpointPort) {
+func addLinks(env map[string]string, svc *v1.Service, host string) {
 	prefix := envName(svc.Name)
 	for i, p := range svc.Spec.Ports {
 		proto := string(p.Protocol)
 		if proto == "" {
 			proto = "TCP"
 		}
-		target := p.Port
-		if p.TargetPort.IntVal > 0 {
-			target = p.TargetPort.IntVal
-		}
-		for _, ep := range ports {
-			name := ""
-			if ep.Name != nil {
-				name = *ep.Name
-			}
-			if name == p.Name && ep.Port != nil && (ep.Protocol == nil || string(*ep.Protocol) == proto) {
-				target = *ep.Port
-				break
-			}
-		}
-		port := strconv.Itoa(int(target))
+		port := strconv.Itoa(int(p.Port))
 		scheme := strings.ToLower(proto)
 		url := scheme + "://" + net.JoinHostPort(host, port)
 		if i == 0 {
