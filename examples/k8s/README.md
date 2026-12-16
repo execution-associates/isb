@@ -58,7 +58,7 @@ The stack reads four org secrets, all external:
 
 | Secret | Holds |
 |---|---|
-| `vk-token` | an org-scoped member API token for `k8s-test`, which owns the pods |
+| `vk-token` | an org-scoped API token for `k8s-test` that owns the pods and can create and delete volumes (org admin or owner) |
 | `vk-config` | a kubeconfig for `https://k3s.k8s:6443` (the admin one, for now) |
 | `vk-client-ca` | K3s's client CA (`/var/lib/rancher/k3s/server/tls/client-ca.crt`) |
 | `vk-key` | the private key for the node's serving certificate |
@@ -72,3 +72,36 @@ The serving certificate must name the node instance's address, which is
 known only once the replica is up. So the node starts, waits for
 `/tmp/node.crt`, and `sign-node-cert.sh` signs one with K3s's server CA and
 hands it over. Run that script after every deploy of `vk`.
+
+## Persistent volumes
+
+Apply the storage objects once from the repository root on the isb host.
+
+```sh
+isb --org k8s-test stack exec -i k8s k3s -- /bin/kubectl \
+  --kubeconfig=/var/lib/rancher/k3s/admin.yaml apply -f - < examples/k8s/storage.yaml
+```
+
+The example uses an admin kubeconfig. With a dedicated Kubernetes identity,
+bind `isb-vk-storage` to that identity in addition to its node permissions.
+The role covers the storage controller only. The isb org token needs
+`volume_create` and `volume_delete` in addition to the pod tools.
+
+`isb` is the default StorageClass. `Immediate` works because every pod runs
+on one node and all storage is in the same org. Request a filesystem PVC
+with `ReadWriteOnce`, `ReadWriteOncePod` or `ReadWriteMany`. The scheduler
+enforces single-pod use for `ReadWriteOncePod`. Use normal scheduled pods.
+Raw block devices, selectors, clones, snapshots as data sources, resizing,
+subPath and host paths are unsupported.
+
+isb-vk creates `pvc-<claim UID>` with the requested byte size and prebinds
+a PV to the claim. Kubernetes completes the binding. The PV uses `spec.csi`
+for the immutable volume handle. The `CSIDriver` object disables attachment
+requests. isb-vk mounts the volume through `pod_apply`, so no CSI binaries
+or host paths are needed. Either the claim source or a container mount can
+request read-only access. Pod replacement preserves the data.
+
+Deleting a PVC releases its PV. With `Delete`, isb-vk retries cleanup until
+the disk is detached and deleted. To keep the disk, set the PV's reclaim
+policy to `Retain` before deleting the claim. The org administrator then
+manages that volume by name.

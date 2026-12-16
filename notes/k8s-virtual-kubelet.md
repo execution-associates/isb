@@ -112,6 +112,7 @@ whole CPUs and decimal bytes respectively.
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
   - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
+  - `volumes`: optional `[{name, path, read_only?}]`. Each name must already exist as a custom volume in the caller’s org project and pool. Mount at an absolute guest directory without seeding from the image. `read_only` defaults to false. Pod deletion detaches the volume and preserves the data.
   - `startup`, `readiness`, `liveness`: optional independent probes, mutually
     exclusive with `healthcheck`. Each has exactly one of `exec` (argv),
     `http_get` (`{port, path, scheme, headers}` with optional path `/`, scheme
@@ -127,7 +128,7 @@ whole CPUs and decimal bytes respectively.
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `append_args`, `env`,
-  `user`, `dns_search`, `working_dir`, `restart` or pod UID replaces the
+  `user`, `dns_search`, `working_dir`, `volumes`, `restart` or pod UID replaces the
   instance (same name, new instance), so emptyDir starts fresh for a new pod.
   A changed `files` rewrites them in place and removes previously projected
   files omitted from the new list.

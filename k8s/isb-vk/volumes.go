@@ -16,6 +16,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	core "k8s.io/client-go/kubernetes/typed/core/v1"
 	listers "k8s.io/client-go/listers/core/v1"
 )
@@ -30,6 +31,7 @@ type podFile struct {
 }
 
 type sources struct {
+	kube     kubernetes.Interface
 	configs  listers.ConfigMapLister
 	secrets  listers.SecretLister
 	accounts core.ServiceAccountsGetter
@@ -217,7 +219,7 @@ func projected(vol v1.Volume) ([]v1.VolumeProjection, *int32, error) {
 		return []v1.VolumeProjection{{Secret: &v1.SecretProjection{LocalObjectReference: v1.LocalObjectReference{Name: s.SecretName}, Items: s.Items, Optional: s.Optional}}}, s.DefaultMode, nil
 	case vol.Projected != nil:
 		return vol.Projected.Sources, vol.Projected.DefaultMode, nil
-	case vol.EmptyDir != nil:
+	case vol.EmptyDir != nil, vol.PersistentVolumeClaim != nil:
 		return nil, nil, nil
 	default:
 		return nil, nil, fmt.Errorf("isb does not support volume %q (including hostPath)", vol.Name)
@@ -259,9 +261,18 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 	v.files = map[string]podFile{}
 	s.Files = nil
 	s.Dirs = nil
+	s.Volumes = nil
 	for _, m := range v.pod.Spec.Containers[0].VolumeMounts {
 		for _, vol := range v.pod.Spec.Volumes {
 			if vol.Name != m.Name {
+				continue
+			}
+			if claim := vol.PersistentVolumeClaim; claim != nil {
+				mount, err := v.mountClaim(ctx, claim, m)
+				if err != nil {
+					return err
+				}
+				s.Volumes = append(s.Volumes, mount)
 				continue
 			}
 			list, mode, err := projected(vol)

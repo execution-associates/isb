@@ -158,9 +158,40 @@ struct Spec {
     files: Vec<File>,
     #[serde(default)]
     dirs: Vec<Directory>,
+    #[serde(default)]
+    volumes: Vec<Mount>,
     restart: Option<RestartMode>,
     #[serde(default)]
     labels: Map,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Mount {
+    name: String,
+    path: String,
+    #[serde(default)]
+    read_only: bool,
+}
+
+impl Mount {
+    fn attach(&self, spec: SandboxSpec) -> Result<SandboxSpec> {
+        crate::volume_backup::model::validate_volume_name(&self.name)?;
+        let path = files::clean_path(&self.path)?;
+        if let Some(why) = files::refuse_path(&path, true, &[]) {
+            return Err(Error::Forbidden(why));
+        }
+        if Path::new(INIT).starts_with(&path) {
+            return Err(Error::invalid("reserved pod supervisor path"));
+        }
+        Ok(spec.volume(
+            path,
+            crate::spec::Volume::named(&self.name)
+                .external(true)
+                .nocopy(true)
+                .read_only(self.read_only),
+        ))
+    }
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -275,6 +306,18 @@ impl Spec {
             &self.working_dir,
             self.restart.unwrap_or(RestartMode::Always),
         );
+        // Preserve the revision of pods without persistent mounts.
+        if !self.volumes.is_empty() {
+            return hash(
+                &serde_json::to_vec(&(
+                    immutable,
+                    &self.dns_search,
+                    self.append_args,
+                    &self.volumes,
+                ))
+                .unwrap(),
+            );
+        }
         if self.append_args {
             return hash(&serde_json::to_vec(&(immutable, &self.dns_search, true)).unwrap());
         }
@@ -313,6 +356,9 @@ impl Spec {
         s.restart = Some(RestartMode::No);
         s.healthcheck.clone_from(&self.healthcheck);
         s.health_probe().map_err(Error::invalid)?;
+        for mount in &self.volumes {
+            s = mount.attach(s)?;
+        }
         policy::RemotePolicy::default().check_spec(&s, Path::new("/"))?;
         Ok(s)
     }
@@ -426,6 +472,12 @@ fn apply(
         i.config.get(REV) != Some(&rev) || i.config.get(UID) != desired.config.get(UID)
     });
     if replace {
+        // Check the replacement's external disks before tearing down a working pod.
+        for v in &desired.volumes {
+            if crate::volume::get(&client, &v.pool, &v.name)?.is_none() {
+                return Err(Error::NotFound(format!("volume {}", v.name)));
+            }
+        }
         Sandbox::remove(&client, &instance, true)?;
     }
     if let Some(i) = old.filter(|_| !replace) {
@@ -877,6 +929,8 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
+        "volumes":{"type":"array", "items":{"type":"object", "required":["name","path"], "additionalProperties":false,
+            "properties":{"name":string,"path":string,"read_only":{"type":"boolean"}}}},
         "dirs":{"type":"array", "items":{"type":"object", "required":["path","mode"], "properties":{"path":string,"mode":scalar}}},
         "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
@@ -1005,6 +1059,41 @@ mod tests {
         spec.append_args = false;
         assert_ne!(spec.revision(), rev);
         assert_eq!(spec.sandbox("pod-demo-test").unwrap().command, spec.command);
+    }
+
+    #[test]
+    fn external_volumes_are_named_and_part_of_the_revision() {
+        let spec = |mount: Value| {
+            args::<Spec>(json!({"image":"docker:nginx", "volumes":[mount]})).unwrap()
+        };
+        let mount = json!({"name":"pvc-test","path":"/data"});
+        let original = spec(mount.clone());
+        let sandbox = original.sandbox("pod-demo-test").unwrap();
+        let v = &sandbox.volumes[0];
+        assert_eq!(v.mount_type, crate::spec::MountType::Volume);
+        assert!(v.external && v.volume.nocopy && !v.read_only && v.pool.is_none());
+        for (key, value) in [
+            ("read_only", json!(true)),
+            ("name", json!("other")),
+            ("path", json!("/other")),
+        ] {
+            let mut changed = mount.clone();
+            changed[key] = value;
+            assert_ne!(original.revision(), spec(changed).revision());
+        }
+        for (key, value) in [
+            ("name", "/host"),
+            ("name", "../other"),
+            ("path", "/etc"),
+            ("path", "/proc"),
+            ("path", "/"),
+            ("path", "/data/../etc"),
+        ] {
+            let mut bad = mount.clone();
+            bad[key] = json!(value);
+            assert!(spec(bad).sandbox("pod-demo-test").is_err());
+        }
+        assert!(args::<Spec>(json!({"image":"docker:nginx", "volumes":[{"name":"vol","path":"/data","pool":"other"}]})).is_err());
     }
 
     #[test]

@@ -82,6 +82,7 @@ func run(ctx context.Context) error {
 		return p, nil, nil
 	}, func(cfg *nodeutil.NodeConfig) error {
 		p.volumes.accounts = cfg.Client.CoreV1()
+		p.volumes.kube = cfg.Client
 		cfg.SkipDownwardAPIResolution = true
 		cfg.Handler = keepZeroTail(mux)
 		cfg.StreamCreationTimeout = 30 * time.Second
@@ -89,6 +90,9 @@ func run(ctx context.Context) error {
 		return p.services.start(ctx, cfg.Client, p.client)
 	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error {
 		p.events = cfg.EventRecorder
+		if err := (provisioner{p.volumes.kube, p.client, p.events}).start(ctx); err != nil {
+			return err
+		}
 		return p.watchVolumes(ctx, cfg)
 	}),
 		nodeutil.AttachProviderRoutes(mux), nodeutil.WithTLSConfig(nodeutil.WithKeyPairFromPath(*cert, *key), nodeutil.WithCAFromPath(*ca), func(cfg *tls.Config) error {

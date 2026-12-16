@@ -243,3 +243,59 @@ fn verify_probes(client: &Client, call: &impl Fn(&str, Value) -> Value, mut requ
         std::thread::sleep(Duration::from_millis(250));
     }
 }
+
+#[test]
+fn persistent_pod_volume() {
+    if !common::enabled() {
+        return;
+    }
+    let org = common::test_org();
+    let base = Client::new();
+    let (client, pool) = isb::volume_backup::org_pool(&base, &org).unwrap();
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, base, None).unwrap();
+    let call = |tool: &str, mut args: Value| {
+        args["org"] = json!(org);
+        let t = registry.tools().iter().find(|t| t.name == tool).unwrap();
+        (t.handler)(args, &Caller::Local { uid: None })
+    };
+    let volume = "pvc-test";
+    let request = |name: &str, ro: bool| {
+        json!({
+            "name":name, "namespace":"demo", "uid":name,
+            "spec":{"image":"docker:busybox:1.37", "command":["sleep","600"],
+                "volumes":[{"name":volume,"path":"/data","read_only":ro}]}
+        })
+    };
+    assert!(call("pod_apply", request("writer", false)).is_err());
+    let config = [("size".into(), "67108864".into())].into();
+    assert!(isb::volume::ensure(&client, &pool, volume, &config).unwrap());
+    let write = |sb: &Sandbox| {
+        sb.exec(["sh", "-c", "echo saved > /data/value"])
+            .unwrap()
+            .success()
+    };
+    let read = |sb: &Sandbox| {
+        assert_eq!(
+            sb.exec(["cat", "/data/value"]).unwrap().stdout_text(),
+            "saved\n"
+        )
+    };
+    call("pod_apply", request("writer", false)).unwrap();
+    let writer = Sandbox::get(&client, "pod-demo-writer").unwrap();
+    let created = writer.info().unwrap().created_at;
+    assert!(write(&writer));
+    call("pod_apply", request("peer", false)).unwrap();
+    let peer = Sandbox::get(&client, "pod-demo-peer").unwrap();
+    read(&peer);
+    assert!(write(&peer));
+    call("pod_apply", request("writer", true)).unwrap();
+    assert_ne!(created, writer.info().unwrap().created_at);
+    read(&writer);
+    assert!(!write(&writer));
+    for name in ["writer", "peer"] {
+        call("pod_delete", json!({"namespace":"demo", "name":name})).unwrap();
+    }
+    isb::volume::remove(&client, &pool, volume).unwrap();
+    assert!(isb::volume::get(&client, &pool, volume).unwrap().is_none());
+}

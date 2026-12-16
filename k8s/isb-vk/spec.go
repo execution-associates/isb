@@ -43,6 +43,7 @@ type spec struct {
 	Labels       map[string]string `json:"labels,omitempty"`
 	Files        []podFile         `json:"files,omitempty"`
 	Dirs         []podDir          `json:"dirs,omitempty"`
+	Volumes      []podVolume       `json:"volumes,omitempty"`
 }
 
 func (services *services) translate(pod *v1.Pod) (spec, error) {
