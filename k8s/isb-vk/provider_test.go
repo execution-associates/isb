@@ -214,3 +214,30 @@ func TestAPIError(t *testing.T) {
 		t.Fatal("cached unsuccessful apply")
 	}
 }
+
+func TestPendingDuringColdApply(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		http.Error(w, `{"error":"internal","message":"pull failed"}`, http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	p := provider{client: client{server.URL + "/", "fake"}}
+	pod := examplePod()
+	done := make(chan error, 1)
+	go func() { done <- p.CreatePod(t.Context(), pod) }()
+	<-started
+	s, err := p.GetPodStatus(t.Context(), pod.Namespace, pod.Name)
+	_, lookup := p.GetPod(t.Context(), pod.Namespace, pod.Name)
+	close(release)
+	if err != nil || s == nil || s.Phase != v1.PodPending || !errdefs.IsNotFound(lookup) {
+		t.Errorf("during apply: status %+v, err %v, lookup %v", s, err, lookup)
+	}
+	if err := <-done; err == nil {
+		t.Fatal("expected failed apply")
+	}
+	if _, err := p.GetPodStatus(t.Context(), pod.Namespace, pod.Name); !errdefs.IsNotFound(err) {
+		t.Fatalf("after failed apply: %v", err)
+	}
+}
