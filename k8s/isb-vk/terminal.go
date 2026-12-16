@@ -17,9 +17,12 @@ import (
 )
 
 func (p *provider) terminal(ctx context.Context, ns, name, container string, cmd []string, a api.AttachIO) error {
-	instance, err := p.instance(ctx, ns, name, container)
+	instance, vm, err := p.instance(ctx, ns, name, container)
 	if err != nil {
 		return err
+	}
+	if vm {
+		cmd = vmCommand(container, cmd, a.TTY(), a.Stdin() != nil)
 	}
 	q := url.Values{"instance": {instance}}
 	pipes := cmd != nil && !a.TTY()

@@ -8,11 +8,13 @@ pub(super) const INDEX: &str = "user.isb.pod.index";
 const CONTAINER: &str = "user.isb.pod.container";
 const EMPTY: &str = "user.isb.pod.empty";
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Init {
-    name: String,
-    spec: Spec,
+    pub(super) name: String,
+    pub(super) spec: Spec,
+    #[serde(default)]
+    pub(super) sidecar: bool,
 }
 
 fn ordinal(raw: &Value) -> usize {
@@ -107,8 +109,12 @@ fn remove_group(workers: &Workers, client: &Client, rows: &[Value], grace: u32) 
             disks.extend(names.split_whitespace().map(String::from));
         }
         if grace > 0 && info.status == "Running" {
-            let _ =
-                Sandbox::get(client, &info.name)?.stop(false, Duration::from_secs(grace.into()));
+            if info.config.contains_key(vm::KEY) {
+                vm::stop(client, &info.name, grace);
+            } else {
+                let _ = Sandbox::get(client, &info.name)?
+                    .stop(false, Duration::from_secs(grace.into()));
+            }
         }
         instances.push(info);
     }
@@ -182,7 +188,9 @@ fn prepare(a: &mut Apply) -> Result<BTreeSet<String>> {
     let mut disks = BTreeSet::new();
     for init in &mut a.spec.init_containers {
         let s = &mut init.spec;
-        if init.name.is_empty()
+        if init.sidecar
+            || !s.containers.is_empty()
+            || init.name.is_empty()
             || !names.insert(init.name.clone())
             || !s.init_containers.is_empty()
             || s.healthcheck.is_some()
@@ -288,8 +296,19 @@ pub(super) fn apply(
     let client = crate::org::client(base, org);
     let mut instance = instance_name(&a.namespace, &a.name)?;
     let _guard = lock(&client, &instance)?;
-    let disks = prepare(&mut a)?;
     let mut rows = group(&client, org, c, &a.namespace, &a.name)?;
+    if !a.spec.containers.is_empty() {
+        let vm = vm::Pod::new(base, org, &client, &instance, &mut a)?;
+        if rows
+            .iter()
+            .any(|r| r["config"][UID] != a.uid || !r["config"][vm::KEY].is_string())
+        {
+            remove_group(workers, &client, &rows, 0)?;
+        }
+        let raw = vm.apply(workers, &client, org, c, &a, &instance)?;
+        return list(workers, &client, audit, org, vec![raw]);
+    }
+    let disks = prepare(&mut a)?;
     let manifest = disks.iter().cloned().collect::<Vec<_>>().join(" ");
     let staged = !a.spec.init_containers.is_empty()
         || !disks.is_empty()

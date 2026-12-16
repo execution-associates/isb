@@ -111,7 +111,7 @@ func (p *provider) applySpec(ctx context.Context, pod *v1.Pod, s spec) error {
 			}
 		}
 	}
-	if err != nil && (len(s.Init) > 0 || len(s.Files) > 0 || len(s.Env) > 0) {
+	if err != nil && (len(s.Containers) > 0 || len(s.Init) > 0 || len(s.Files) > 0 || len(s.Env) > 0) {
 		return errors.New("pod_apply failed for pod with files or environment")
 	}
 	return err
@@ -122,23 +122,29 @@ func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.
 	// VK starts the pod and source informers concurrently. An unsynced
 	// cache could permanently omit optional values from the environment.
 	c := pod.Spec.Containers[0]
-	if (len(s.Init) > 0 || len(c.EnvFrom) > 0 || len(c.Env) > 0 || len(c.VolumeMounts) > 0) && !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
+	if (len(s.Containers) > 0 || len(s.Init) > 0 || len(c.EnvFrom) > 0 || len(c.Env) > 0 || len(c.VolumeMounts) > 0) && !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
 		return ctx.Err()
 	}
-	if err := m.resolveEnv(pod, s.Env); err != nil {
-		return err
-	}
-	s.Entrypoint = expandArgs(s.Entrypoint, s.Env)
-	s.Command = expandArgs(s.Command, s.Env)
-	if err := m.resolveInit(pod, &s); err != nil {
-		return err
-	}
-	if len(s.Init) == 0 && len(pod.Spec.Containers[0].VolumeMounts) == 0 {
-		if err := p.applySpec(ctx, pod, s); err != nil {
+	if len(s.Containers) > 0 {
+		if err := m.resolveMulti(pod, &s); err != nil {
 			return err
 		}
-		m.active.Delete(key)
-		return nil
+	} else {
+		if err := m.resolveEnv(pod, s.Env); err != nil {
+			return err
+		}
+		s.Entrypoint = expandArgs(s.Entrypoint, s.Env)
+		s.Command = expandArgs(s.Command, s.Env)
+		if err := m.resolveInit(pod, &s); err != nil {
+			return err
+		}
+		if len(s.Init) == 0 && len(pod.Spec.Containers[0].VolumeMounts) == 0 {
+			if err := p.applySpec(ctx, pod, s); err != nil {
+				return err
+			}
+			m.active.Delete(key)
+			return nil
+		}
 	}
 	state := &mountedPod{projection: projection{sources: m.sources, pod: pod.DeepCopy(), tokens: map[tokenKey]token{}}}
 	if err := state.render(ctx, &s); err != nil {
@@ -174,6 +180,7 @@ func (p *provider) refresh(ctx context.Context, key types.NamespacedName) error 
 	state := value.(*mountedPod)
 	next := state.current
 	next.Init = slices.Clone(next.Init)
+	next.Containers = slices.Clone(next.Containers)
 	if err := state.render(ctx, &next); err != nil {
 		return err
 	}

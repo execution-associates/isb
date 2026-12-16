@@ -155,6 +155,9 @@ func (p *provider) GetPodStatus(ctx context.Context, ns, name string) (*v1.PodSt
 }
 
 func (r status) podStatus(pod *v1.Pod) v1.PodStatus {
+	if podVM(pod) {
+		return r.multiStatus(pod)
+	}
 	if len(pod.Spec.Containers) == 1 && len(pod.Spec.InitContainers) > 0 {
 		return r.withInitStatus(pod)
 	}

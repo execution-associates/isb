@@ -572,3 +572,87 @@ fn unready_ip(call: &impl Fn(&str, Value) -> Value, uid: &str, deadline: Instant
         std::thread::sleep(Duration::from_millis(250));
     }
 }
+
+#[test]
+fn pod_vm() {
+    if !common::enabled() {
+        return;
+    }
+    let base = Client::new();
+    if base
+        .get_opt("/1.0/images/aliases/deb13-cloud-vm")
+        .unwrap()
+        .is_none()
+    {
+        eprintln!("skipped: need deb13-cloud-vm");
+        return;
+    }
+    let org = common::create_test_org(false);
+    let client = isb::org::client(&base, &org);
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, base, None).unwrap();
+    let call = |tool: &str, mut args: Value| {
+        args["org"] = json!(org);
+        let t = registry.tools().iter().find(|t| t.name == tool).unwrap();
+        (t.handler)(args, &Caller::Local { uid: None }).unwrap_or_else(|e| panic!("{tool}: {e}"))
+    };
+    let name = "pod-demo-pair";
+    let start = Instant::now();
+    let request = json!({"name":"pair","namespace":"demo","uid":"pair-test","spec":{
+    "restart":"on-failure","dns_search":["demo.svc.cluster.local","svc.cluster.local","cluster.local"],
+    "init_containers":[{"name":"seed","spec":{"image":"oci:public.ecr.aws/docker/library/busybox:1.37","entrypoint":["sh","-c","echo from-init > /out/index.html"],"empty_dirs":[{"name":"share","path":"/out"}]}}],
+    "containers":[
+      {"name":"web","spec":{"image":"oci:public.ecr.aws/docker/library/busybox:1.37","prefer_cached":true,"entrypoint":["sh","-c","echo web-start; exec httpd -f -p 8080 -h /www"],"ports":[8080],"empty_dirs":[{"name":"share","path":"/www"}],"readiness":{"http_get":{"port":8080},"period_seconds":2}}},
+      {"name":"fetch","spec":{"image":"oci:public.ecr.aws/docker/library/busybox:1.37","prefer_cached":true,"entrypoint":["sh","-c","until wget -qO /work/download http://127.0.0.1:8080; do sleep 1; done; if [ ! -f /work/once ]; then touch /work/once; echo retry; exit 7; fi; echo fetch-ok; sleep 600"],"empty_dirs":[{"name":"share","path":"/work"}],"dirs":[{"path":"/settings","mode":493}],"files":[{"path":"/settings/key","mode":420,"content_b64":"b25l"}],"readiness":{"exec":["test","-s","/work/download"],"period_seconds":2}}}
+    ]}});
+    call("pod_apply", request.clone());
+    let mut reported = false;
+    loop {
+        let status = call("pod_status", json!({"namespace":"demo","name":"pair"}));
+        let row = &status["pods"][0];
+        if !reported && row["phase"] == "Running" {
+            reported = true;
+            eprintln!("pod VM running after {:?}", start.elapsed());
+        }
+        if row["ready"] == true && row["containers"][2]["restarts"] == 1 {
+            assert_eq!(row["containers"][1]["restarts"], 0);
+            eprintln!("pod VM ready after {:?}", start.elapsed());
+            break;
+        }
+        assert!(
+            row["phase"] != "Failed" && start.elapsed() < Duration::from_secs(420),
+            "VM did not start: {row}"
+        );
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let sb = Sandbox::get(&client, name).unwrap();
+    let exec = |c: &str, file: &str| {
+        let output = sb.exec(["podman", "exec", c, "cat", file]).unwrap();
+        assert!(output.success());
+        output.stdout_text()
+    };
+    assert_eq!(exec("web", "/www/download"), "from-init\n");
+    assert_eq!(exec("fetch", "/settings/key"), "one");
+    for (container, previous, line) in [
+        ("web", false, "web-start"),
+        ("fetch", false, "fetch-ok"),
+        ("fetch", true, "retry"),
+    ] {
+        let result = call(
+            "pod_logs",
+            json!({"name":name,"container":container,"previous":previous,"tail":1}),
+        );
+        assert_eq!(result["lines"], json!([line]));
+    }
+    let mut changed = request;
+    changed["spec"]["containers"][1]["spec"]["files"][0]["content_b64"] = json!("dHdv");
+    call("pod_apply", changed);
+    assert_eq!(exec("fetch", "/settings/key"), "two");
+    call("pod_delete", json!({"name":name,"grace_seconds":2}));
+    assert!(
+        client
+            .get_opt(&format!("/1.0/instances/{name}"))
+            .unwrap()
+            .is_none()
+    );
+}

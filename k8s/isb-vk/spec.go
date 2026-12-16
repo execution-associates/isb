@@ -27,13 +27,18 @@ func imageRef(image string) string {
 }
 
 type spec struct {
-	Init      []initSpec  `json:"init_containers,omitempty"`
-	EmptyDirs []podVolume `json:"empty_dirs,omitempty"`
-	DNSSearch []string    `json:"dns_search,omitempty"`
-	Hostname  string      `json:"hostname,omitempty"`
-	Subdomain string      `json:"subdomain,omitempty"`
+	Containers   []initSpec        `json:"containers,omitempty"`
+	RegistryAuth map[string]string `json:"registry_auth,omitempty"`
+	Ports        []int32           `json:"ports,omitempty"`
+	Stdin        bool              `json:"stdin,omitempty"`
+	TTY          bool              `json:"tty,omitempty"`
+	Init         []initSpec        `json:"init_containers,omitempty"`
+	EmptyDirs    []podVolume       `json:"empty_dirs,omitempty"`
+	DNSSearch    []string          `json:"dns_search,omitempty"`
+	Hostname     string            `json:"hostname,omitempty"`
+	Subdomain    string            `json:"subdomain,omitempty"`
 	probes
-	Image        string            `json:"image"`
+	Image        string            `json:"image,omitempty"`
 	Entrypoint   []string          `json:"entrypoint,omitempty"`
 	Command      []string          `json:"command,omitempty"`
 	AppendArgs   bool              `json:"append_args,omitempty"`
@@ -53,8 +58,10 @@ type spec struct {
 func (services *services) translate(pod *v1.Pod) (spec, error) {
 	p := pod.Spec
 	switch {
-	case len(p.Containers) != 1:
-		return spec{}, fmt.Errorf("isb requires exactly one app container, got %d", len(p.Containers))
+	case podVM(pod):
+		return services.multi(pod)
+	case len(p.Containers) == 0:
+		return spec{}, fmt.Errorf("isb requires at least one app container, got %d", len(p.Containers))
 	case len(p.EphemeralContainers) > 0:
 		return spec{}, errors.New("isb does not support ephemeral containers")
 	case p.HostNetwork || p.HostPID || p.HostIPC:

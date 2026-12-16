@@ -290,26 +290,49 @@ Caddy. Kubernetes TLS Secrets are ignored with a warning event.
 The virtual node is **not tainted**. A taint would make every stock chart
 need a toleration, which defeats the point.
 
-## The big gap: multi-container pods
+## Multi-container pods
 
-incus runs one OCI image per instance, and Kubernetes containers in a pod
-share `localhost`, volumes and a lifecycle. Charts use sidecars often:
+A pod with multiple apps or a restartable init uses one Incus VM. A single
+app with ordinary init containers keeps the OCI path below. The operator
+provides the local `deb13-cloud-vm` alias (`incus image copy
+images:debian/13/cloud local: --vm --alias deb13-cloud-vm`). The VM needs
+its Incus agent, systemd, Python 3 and Podman. The guest installs Podman
+from Debian if absent. Allow package and registry egress during startup,
+or bake Podman into the image. The default is one vCPU and 1 GiB. Larger
+container budgets raise these floors to the sum of CPUs and the sum of
+memory plus 512 MiB for the guest, subject to org quotas.
 
-- config reloaders
-- `kube-rbac-proxy`
-- service-mesh and log-shipper sidecars
+`pod_apply.spec.containers` replaces the top-level `image`. Each item is
+`{name,spec}` with the same image, entrypoint, command, env, working_dir,
+user, cpus, mem_limit, startup, readiness, liveness, volumes, empty_dirs,
+dirs and files as a single app, plus optional `ports` (container port
+numbers), `stdin` and `tty`. `init_containers` has the same form with
+optional `sidecar:true` on the item. Top-level restart applies independently
+to each app. Ordinary init runs in order in the VM, retrying failures unless
+restart is `no`. A sidecar starts at its init position, runs alongside apps
+with `always`, and stops when apps finish. A sidecar's startup probe gates
+the next init or app stage and readiness. Top-level `registry_auth` maps registry names to base64 Docker
+auth strings from imagePullSecrets. It is delivered in a root-only guest
+file for Podman pulls and excluded from instance metadata and logs.
 
-Options:
+The Podman pod shares the VM network namespace. Ports need no forwarding.
+The pinned VM NIC owns the pod IP. The daemon probes that IP or runs
+`podman exec`. Every emptyDir name denotes one guest directory. PVCs attach
+once per volume. Projected `dirs` bind read-only from per-container trees,
+refreshed on apply. Changing container definitions replaces the VM.
 
-1. **Single app container only** (init containers allowed); reject the rest
-   with an event. Cheapest; breaks a real share of charts.
-2. **Pod VM.** A small VM per multi-container pod, running `podman kube
-   play` on the pod spec. Full fidelity and a separate kernel, at the cost
-   of VM boot time (tens of seconds) and memory. Orgs already allow VMs.
-3. **Co-located instances.** One per container, with `localhost` rewritten
-   to the pod's address. Fragile; not recommended.
+`pod_status` adds `containers: [{name,state,exit_code,restarts,ready,
+started_at,message}]` including init and sidecar names. State is `Pending`,
+`Running`, `Succeeded` or `Failed`. The pod is ready when all apps and
+sidecars are ready. `pod_logs` takes `container` for a VM. Exec and attach
+use the VM terminal or instance exec with `podman exec` or `podman attach`
+and the selected name. Metrics cover the whole VM including guest overhead.
 
-Recommendation: ship 1 first, add 2 for pods with more than one container.
+Cold-start reference on Titan with one vCPU, 1 GiB, a local Debian cloud
+image, a fresh Podman install and BusyBox 1.37 from public ECR: 120.75 s
+from apply to Running, 127.46 s to Ready including one intentional client
+restart. This includes ordered init, image pulls and probe polling. Run the
+`pod_vm` integration test in `tests/pods.rs` to measure another host.
 
 ## Other risks
 
@@ -317,8 +340,8 @@ Recommendation: ship 1 first, add 2 for pods with more than one container.
   with the image cached, against about 1 s for containerd. Rollouts and Jobs
   feel slower; probes and controllers tolerate it.
 - **Image pulls.** isb resolves `docker:` / `ghcr:` / `oci:` references.
-  Kubernetes image references, `imagePullSecrets` and `imagePullPolicy` need
-  a translation. Verify private-registry credentials are supported.
+  The VM path passes `imagePullSecrets` to Podman. Verify private pulls
+  against the intended registry before deploying private charts.
 - **Two owners.** isb stacks and Kubernetes share the org's quota and
   bridge. isb's controller and reaper must leave `kind: pod` alone, and
   isb-vk must leave everything else alone.
@@ -340,22 +363,21 @@ pass their own smoke checks:
 - podinfo
 - cert-manager
 - CloudNativePG, with a cluster
-- a Prometheus stack: expected to fail until phase 3, because of sidecars
+- a Prometheus stack with sidecars on the pod VM path in phase 3
 
 ## Open questions
 
 1. Is one cluster per org right, or should an org be able to hold several?
 2. Should `pod` instances show in isb's web UI next to stacks, or only
    through kubectl?
-3. Pod VM default: only for multi-container pods, or opt-in for any pod
-   (Kata-like isolation)?
+
 
 ### Ordered init containers
 
 `pod_apply.spec.init_containers` is an optional ordered array of `{name, spec}`.
 Each inner spec uses the app fields, excluding nested init containers and
 probes. The daemon derives its restart mode from the app (`no` stays `no`,
-otherwise `on-failure`). Restartable sidecars are unsupported. isb-vk replays
+otherwise `on-failure`). Restartable sidecars select the VM path. isb-vk replays
 `pod_apply` after each successful init. Each call starts at most one new
 stage and returns promptly even for long-running or retrying commands.
 The daemon checks success and full shutdown before advancing. The pod UID
@@ -369,7 +391,7 @@ and volume name, creates it with mode 0777, and removes it on deletion or
 UID change. App-only emptyDirs still use `dirs`. PVCs use `volumes` as
 usual and survive deletion. Each stage gets its own projected files.
 
-Every init uses a separate restricted OCI instance, even for the same
+On the single-app OCI path every init uses a separate restricted OCI instance, even for the same
 image. This costs a create and start per stage and a stopped instance
 against quota until deletion, but works with different images without
 nesting, chroot or extra privileges. Detaching disks before reuse lets

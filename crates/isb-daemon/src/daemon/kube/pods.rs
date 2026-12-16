@@ -7,6 +7,7 @@ mod metrics;
 mod probes;
 mod stages;
 mod vip;
+mod vm;
 use probes::Workers;
 
 use super::*;
@@ -136,13 +137,24 @@ struct Apply {
     spec: Spec,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {
+    #[serde(default)]
+    containers: Vec<stages::Init>,
+    #[serde(default, skip_serializing)]
+    registry_auth: Map,
+    #[serde(default)]
+    ports: Vec<u16>,
+    #[serde(default)]
+    stdin: bool,
+    #[serde(default)]
+    tty: bool,
     #[serde(default)]
     init_containers: Vec<stages::Init>,
     #[serde(default)]
     empty_dirs: Vec<Mount>,
+    #[serde(default)]
     image: String,
     entrypoint: Option<Vec<String>>,
     command: Option<Vec<String>>,
@@ -649,6 +661,9 @@ fn status(
 ) -> Result<Value> {
     let i = SandboxInfo::from_api(raw);
     let config = &i.config;
+    if config.contains_key(vm::KEY) {
+        return vm::status(workers, client, &i, raw);
+    }
     let supervised = config.contains_key(POLICY);
     let record = if supervised {
         pod_record(client, &i.name)?
@@ -771,6 +786,7 @@ struct Filter {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Logs {
+    container: Option<String>,
     name: String,
     namespace: Option<String>,
     tail: Option<usize>,
@@ -793,6 +809,9 @@ fn logs(client: &Client, a: Logs) -> Result<Value> {
     let raw = client.get(&path(&instance))?;
     if !matches(&raw, &a.name, a.namespace.as_deref()) {
         return Err(Error::NotFound(format!("pod {}", a.name)));
+    }
+    if raw["config"][vm::KEY].is_string() {
+        return vm::logs(client, &instance, &raw, &a);
     }
     let run = format!(
         "{}:{}:{}",
@@ -910,8 +929,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
     }});
     spec["properties"]["empty_dirs"] = spec["properties"]["volumes"].clone();
-    let init = json!({"type":"object","required":["name","spec"],"additionalProperties":false,"properties":{"name":string,"spec":spec}});
-    spec["properties"]["init_containers"] = json!({"type":"array","items":init});
+    vm::extend_schema(&mut spec, string.clone(), map);
     for (name, description, schema) in [
         (
             "pod_acl_set",
@@ -961,7 +979,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
             "pod_logs",
             "Read a pod's main process stdout and stderr by instance or namespace and pod name.",
             obj(
-                json!({"name":string,"namespace":string,"tail":{"type":"integer","minimum":0},"since":string,"follow":{"type":"boolean"},"previous":{"type":"boolean"},"timestamps":{"type":"boolean"}}),
+                json!({"name":string,"namespace":string,"container":string,"tail":{"type":"integer","minimum":0},"since":string,"follow":{"type":"boolean"},"previous":{"type":"boolean"},"timestamps":{"type":"boolean"}}),
                 &["name"],
             ),
         ),

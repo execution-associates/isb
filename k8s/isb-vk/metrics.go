@@ -58,15 +58,19 @@ func (p *provider) GetStatsSummary(ctx context.Context) (*stats.Summary, error) 
 		current[row.UID] = row
 		// GetPod only reads the local cache. A name may already have been reused.
 		pod, err := p.GetPod(ctx, row.Namespace, row.Name)
-		if err != nil || pod.UID != row.UID || len(pod.Spec.Containers) != 1 {
+		if err != nil || pod.UID != row.UID {
 			continue
 		}
 		started := metav1.NewTime(time.Unix(row.StartedAt, 0))
 		cpu := &stats.CPUStats{Time: at, UsageCoreNanoSeconds: &row.CPU}
 		mem := &stats.MemoryStats{Time: at, UsageBytes: &row.Memory, WorkingSetBytes: &row.Memory}
+		var containers []stats.ContainerStats
+		if !podVM(pod) && len(pod.Spec.Containers) == 1 {
+			containers = []stats.ContainerStats{{Name: pod.Spec.Containers[0].Name, StartTime: started, CPU: cpu, Memory: mem}}
+		}
 		summary.Pods = append(summary.Pods, stats.PodStats{
 			PodRef: stats.PodReference{Name: row.Name, Namespace: row.Namespace, UID: string(row.UID)}, StartTime: started,
-			CPU: cpu, Memory: mem, Containers: []stats.ContainerStats{{Name: pod.Spec.Containers[0].Name, StartTime: started, CPU: cpu, Memory: mem}},
+			CPU: cpu, Memory: mem, Containers: containers,
 		})
 	}
 	m.previous = current

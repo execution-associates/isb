@@ -35,11 +35,11 @@ func examplePod() *v1.Pod {
 
 func TestUnsupported(t *testing.T) {
 	for reason, modify := range map[string]func(*v1.PodSpec){
-		"exactly one": func(p *v1.PodSpec) { p.Containers = append(p.Containers, v1.Container{Name: "sidecar"}) },
-		"init":        func(p *v1.PodSpec) { p.InitContainers = p.Containers },
-		"valueFrom":   func(p *v1.PodSpec) { p.Containers[0].Env = []v1.EnvVar{{Name: "X", ValueFrom: &v1.EnvVarSource{}}} },
-		"hostPID":     func(p *v1.PodSpec) { p.HostPID = true },
-		"privileged":  func(p *v1.PodSpec) { p.Containers[0].SecurityContext = &v1.SecurityContext{Privileged: new(true)} },
+		"at least one": func(p *v1.PodSpec) { p.Containers = nil },
+		"init":         func(p *v1.PodSpec) { p.InitContainers = p.Containers },
+		"valueFrom":    func(p *v1.PodSpec) { p.Containers[0].Env = []v1.EnvVar{{Name: "X", ValueFrom: &v1.EnvVarSource{}}} },
+		"hostPID":      func(p *v1.PodSpec) { p.HostPID = true },
+		"privileged":   func(p *v1.PodSpec) { p.Containers[0].SecurityContext = &v1.SecurityContext{Privileged: new(true)} },
 	} {
 		t.Run(reason, func(t *testing.T) {
 			pod := examplePod()
