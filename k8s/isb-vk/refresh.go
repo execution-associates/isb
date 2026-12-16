@@ -100,7 +100,16 @@ func (m *volumeManager) lock(key types.NamespacedName) func() {
 
 func (p *provider) applySpec(ctx context.Context, pod *v1.Pod, s spec) error {
 	args := map[string]any{"name": pod.Name, "namespace": pod.Namespace, "uid": pod.UID, "spec": s}
-	err := p.call(ctx, "pod_apply", args, nil)
+	var result struct{ Pods []status }
+	err := p.call(ctx, "pod_apply", args, &result)
+	if err == nil {
+		for _, row := range result.Pods {
+			if row.Namespace == pod.Namespace && row.Name == pod.Name && row.UID == pod.UID && row.Instance != "" {
+				pod.Status = row.podStatus(pod)
+				break
+			}
+		}
+	}
 	if err != nil && (len(s.Files) > 0 || len(s.Env) > 0) {
 		return errors.New("pod_apply failed for pod with files or environment")
 	}
@@ -156,7 +165,7 @@ func (p *provider) refresh(ctx context.Context, key types.NamespacedName) error 
 		return err
 	}
 	if !slices.Equal(next.Files, state.current.Files) {
-		if err := p.applySpec(ctx, state.pod, next); err != nil {
+		if err := p.applySpec(ctx, state.pod.DeepCopy(), next); err != nil {
 			return err
 		}
 		state.current = next

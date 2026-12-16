@@ -16,6 +16,7 @@ type provider struct {
 	services services
 	client
 	events record.EventRecorder
+	notify func(*v1.Pod)
 	// pod_status omits the original spec. Keep immutable snapshots for VK's
 	// update comparisons. On restart VK replays pod_apply idempotently.
 	applied  sync.Map // types.NamespacedName -> *v1.Pod
@@ -27,9 +28,8 @@ func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 	copy := pod.DeepCopy()
 	key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
 	defer p.volumes.lock(key)()
-	// The synchronous VK adapter fails a pod on NotFound after one minute.
-	// A cold image pull can take longer. Keep the unconfirmed spec out of
-	// GetPod so a failed apply is still retried.
+	// Expose Pending during a cold pull but keep the spec out of GetPod
+	// until apply succeeds, so a failed apply is retried.
 	p.creating.Store(key, copy)
 	defer p.creating.CompareAndDelete(key, copy)
 	s, err := p.services.translate(pod)
@@ -38,11 +38,14 @@ func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 		copy.Status = v1.PodStatus{Phase: v1.PodFailed, Reason: "UnsupportedPod", Message: err.Error()}
 		p.events.Event(pod, v1.EventTypeWarning, copy.Status.Reason, copy.Status.Message)
 	} else {
-		if err = p.mount(ctx, key, pod, s); err != nil {
+		if err = p.mount(ctx, key, copy, s); err != nil {
 			return err
 		}
 	}
 	p.applied.Store(key, copy)
+	if p.notify != nil {
+		p.notify(copy.DeepCopy())
+	}
 	return nil
 }
 
@@ -108,10 +111,13 @@ func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 			}
 		}
 	}
+	if p.notify != nil && pod.Status.Phase != v1.PodSucceeded && pod.Status.Phase != v1.PodFailed {
+		p.notify(terminated(pod))
+	}
 	return nil
 }
 
-// VK's synchronous provider adapter polls this method every five seconds.
+// GetPodStatus also supports direct synchronous queries.
 func (p *provider) GetPodStatus(ctx context.Context, ns, name string) (*v1.PodStatus, error) {
 	key := types.NamespacedName{Namespace: ns, Name: name}
 	_, creating := p.creating.Load(key)
