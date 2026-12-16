@@ -1,0 +1,666 @@
+//! Pods live in the org project. Their identity and revision live on the
+//! instance so a daemon restart needs no adoption pass.
+
+use super::*;
+use crate::audit::{AuditLog, Visibility};
+use crate::client::encode_segment;
+use crate::lock::NameLock;
+use crate::spec::{Healthcheck, RestartMode};
+use crate::{plan, sandbox, supervise};
+use ring::digest::{SHA256, digest};
+use std::path::Path;
+
+const KIND: &str = "user.isb.kind";
+const NAME: &str = "user.isb.k8s.name";
+const NS: &str = "user.isb.k8s.namespace";
+const UID: &str = "user.isb.k8s.uid";
+const OWNER: &str = "user.isb.pod.owner";
+const REV: &str = "user.isb.pod.revision";
+const FILES: &str = "user.isb.pod.files";
+const CHECK: &str = "user.isb.pod.healthcheck";
+
+type Map = BTreeMap<String, String>;
+
+fn hash(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for b in digest(&SHA256, bytes).as_ref() {
+        write!(out, "{b:02x}").unwrap();
+    }
+    out
+}
+
+fn instance_name(namespace: &str, name: &str) -> Result<String> {
+    for part in [namespace, name] {
+        if part.is_empty()
+            || part.starts_with('-')
+            || part.ends_with('-')
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(Error::invalid(format!(
+                "invalid pod namespace or name {part:?}"
+            )));
+        }
+    }
+    let mut instance = format!("pod-{namespace}-{name}");
+    if instance.len() > 63 {
+        instance.truncate(56);
+        instance.push('-');
+        instance.push_str(&hash(format!("{namespace}/{name}").as_bytes())[..6]);
+    }
+    Ok(instance)
+}
+
+fn identity(c: &Caller) -> String {
+    match c.principal().map(|p| &p.kind) {
+        Some(crate::auth::PrincipalKind::ApiToken { id, .. }) => format!("token:{id}"),
+        _ => owner_label(c),
+    }
+}
+
+fn owner(config: &Map, org: &OrgId, c: &Caller) -> Result<String> {
+    let owner = config
+        .get(OWNER)
+        .ok_or_else(|| Error::Forbidden("pod has no owner".into()))?;
+    if *owner != identity(c)
+        && !c.is_trusted()
+        && !c.principal().is_some_and(|p| p.can_manage_members(org))
+    {
+        return Err(Error::Forbidden(
+            "only the pod owner or an org admin may change it".into(),
+        ));
+    }
+    Ok(owner.clone())
+}
+
+fn is_pod(config: &Map) -> bool {
+    config.get(KIND).is_some_and(|s| s == "pod")
+}
+
+fn path(instance: &str) -> String {
+    format!("/1.0/instances/{}", encode_segment(instance))
+}
+
+// Serialize the ownership check with both creation and removal, including
+// sandbox calls racing to take the same name. The normal sandbox lock nests inside.
+fn lock(client: &Client, instance: &str) -> Result<NameLock> {
+    plan::validate_instance_name(instance)?;
+    NameLock::acquire(
+        client.project_name(),
+        &format!("pod.{instance}"),
+        Duration::from_secs(120),
+        &mut |_| {},
+    )
+}
+
+pub(in crate::daemon) fn sandbox_guard(
+    client: &Client,
+    instance: &str,
+) -> Result<Option<NameLock>> {
+    if !instance.starts_with("pod-") {
+        return Ok(None);
+    }
+    let guard = lock(client, instance)?;
+    if client
+        .get_opt(&path(instance))?
+        .is_some_and(|v| v["config"][KIND] == "pod")
+    {
+        return Err(Error::Forbidden(format!(
+            "{instance} is a pod, use pod_apply or pod_delete"
+        )));
+    }
+    Ok(Some(guard))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Apply {
+    name: String,
+    namespace: String,
+    uid: String,
+    spec: Spec,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spec {
+    image: String,
+    entrypoint: Option<Vec<String>>,
+    command: Option<Vec<String>>,
+    #[serde(default)]
+    env: Map,
+    working_dir: Option<String>,
+    #[serde(default, deserialize_with = "crate::flex::opt_string_or_null")]
+    user: Option<String>,
+    #[serde(default, deserialize_with = "crate::flex::opt_string_or_null")]
+    cpus: Option<String>,
+    #[serde(default, deserialize_with = "crate::flex::opt_string_or_null")]
+    mem_limit: Option<String>,
+    healthcheck: Option<Healthcheck>,
+    #[serde(default)]
+    files: Vec<File>,
+    restart: Option<RestartMode>,
+    #[serde(default)]
+    labels: Map,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    path: String,
+    mode: Value,
+    content_b64: String,
+}
+
+struct Upload {
+    path: String,
+    mode: u32,
+    data: Vec<u8>,
+}
+
+impl File {
+    fn decode(&self) -> Result<Upload> {
+        let path = files::clean_path(&self.path)?;
+        if let Some(why) = files::refuse_path(&path, false, &[]) {
+            return Err(Error::Forbidden(why));
+        }
+        let mode = match self.mode.as_u64() {
+            Some(m) if m <= 0o7777 => m as u32,
+            _ => files::parse_mode(&self.mode)?,
+        };
+        let data = crate::rpc::b64_decode(&self.content_b64)
+            .map_err(|e| Error::invalid(format!("decode {path}: {e}")))?;
+        Ok(Upload { path, mode, data })
+    }
+}
+
+fn deliver(client: &Client, instance: &str, uploads: &[Upload]) -> Result<()> {
+    for f in uploads {
+        files::make_parents(client, instance, &f.path, 0, 0)?;
+        client.push_file(instance, &f.path, &f.data, 0, 0, f.mode)?;
+    }
+    Ok(())
+}
+
+impl Spec {
+    fn revision(&self) -> String {
+        let immutable = (
+            &self.image,
+            &self.entrypoint,
+            &self.command,
+            &self.env,
+            &self.user,
+            &self.working_dir,
+        );
+        hash(&serde_json::to_vec(&immutable).unwrap())
+    }
+
+    fn sandbox(&self, instance: &str) -> Result<SandboxSpec> {
+        if self.restart == Some(RestartMode::UnlessStopped) {
+            return Err(Error::invalid(
+                "pod restart must be always, on-failure or no",
+            ));
+        }
+        let mut s = SandboxSpec::new(instance, &self.image);
+        s.entrypoint.clone_from(&self.entrypoint);
+        s.command.clone_from(&self.command);
+        s.env.vars.clone_from(&self.env);
+        s.working_dir.clone_from(&self.working_dir);
+        s.user.clone_from(&self.user);
+        s.cpus.clone_from(&self.cpus);
+        s.memory.clone_from(&self.mem_limit);
+        s.labels.clone_from(&self.labels);
+        s.restart = Some(self.restart.unwrap_or(RestartMode::Always));
+        s.healthcheck.clone_from(&self.healthcheck);
+        s.health_probe().map_err(Error::invalid)?;
+        policy::RemotePolicy::default().check_spec(&s, Path::new("/"))?;
+        Ok(s)
+    }
+}
+
+fn apply(
+    base: &Client,
+    audit: Option<&AuditLog>,
+    org: &OrgId,
+    c: &Caller,
+    a: Apply,
+) -> Result<Value> {
+    let client = crate::org::client(base, org);
+    let instance = instance_name(&a.namespace, &a.name)?;
+    if a.uid.is_empty() {
+        return Err(Error::invalid("pod uid is required"));
+    }
+    let mut spec = a.spec.sandbox(&instance)?;
+    if sandboxes::project_has_disk_limit(base, org) {
+        spec.raw_devices
+            .entry("root".into())
+            .or_default()
+            .insert("size".into(), sandboxes::SANDBOX_ROOT_SIZE.into());
+    }
+    let uploads = a
+        .spec
+        .files
+        .iter()
+        .map(File::decode)
+        .collect::<Result<Vec<_>>>()?;
+    let mut desired = sandbox::resolve(&client, &spec, &Default::default(), Path::new("/"))?;
+    if !desired.image.is_oci() {
+        return Err(Error::invalid("a pod needs an OCI image"));
+    }
+    let _lock = lock(&client, &instance)?;
+    let old = client
+        .get_opt(&path(&instance))?
+        .as_ref()
+        .map(SandboxInfo::from_api);
+    let owner = match &old {
+        None => identity(c),
+        Some(i)
+            if is_pod(&i.config)
+                && i.config.get(NAME) == Some(&a.name)
+                && i.config.get(NS) == Some(&a.namespace) =>
+        {
+            owner(&i.config, org, c)?
+        }
+        Some(_) => return Err(Error::AlreadyExists(instance)),
+    };
+    let rev = a.spec.revision();
+    let files = hash(&serde_json::to_vec(&a.spec.files).unwrap());
+    desired.config.extend([
+        (KIND.into(), "pod".into()),
+        (NAME.into(), a.name),
+        (NS.into(), a.namespace),
+        (UID.into(), a.uid),
+        (OWNER.into(), owner.clone()),
+        ("user.isb.owner".into(), owner),
+        (REV.into(), rev.clone()),
+        (FILES.into(), files.clone()),
+        (
+            CHECK.into(),
+            serde_json::to_string(&spec.healthcheck).unwrap(),
+        ),
+    ]);
+    desired
+        .config
+        .entry("boot.autorestart".into())
+        .or_insert_with(|| "false".into());
+    let replace = old
+        .as_ref()
+        .is_some_and(|i| i.config.get(REV) != Some(&rev));
+    if replace {
+        Sandbox::remove(&client, &instance, true)?;
+    }
+    if let Some(i) = old.filter(|_| !replace) {
+        if i.config.get(FILES) != Some(&files) {
+            deliver(&client, &instance, &uploads)?;
+        }
+        // A completed job stays completed across identical applies.
+        let mut plan = sandbox::plan_desired(&client, &desired, Default::default())?;
+        plan.actions
+            .retain(|a| !matches!(a, plan::Action::StartInstance));
+        sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
+    } else {
+        create(&client, desired, uploads)?;
+    }
+    Ok(json!({"pods": [status(&client, audit, org, &client.get(&path(&instance))?)?]}))
+}
+
+fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let created = Arc::new(AtomicBool::new(false));
+    let seen = created.clone();
+    desired.before_start = Some(plan::BeforeStart(Arc::new(move |client, name| {
+        seen.store(true, Ordering::Release);
+        deliver(client, name, &uploads)
+    })));
+    let plan = sandbox::plan_desired(client, &desired, Default::default())?;
+    if !plan
+        .actions
+        .iter()
+        .any(|a| matches!(a, plan::Action::CreateInstance { .. }))
+    {
+        return Err(Error::AlreadyExists(desired.name));
+    }
+    if let Err(e) = sandbox::apply(client, &desired, &plan, &mut |_| {}) {
+        // The hook runs only after this call won the create race.
+        if created.load(Ordering::Acquire) {
+            Sandbox::remove(client, &desired.name, true)?;
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+// A replacement reuses the name. Count starts only since this instance was created.
+fn restarts(audit: Option<&AuditLog>, org: &OrgId, i: &SandboxInfo) -> Result<usize> {
+    let Some(audit) = audit else { return Ok(0) };
+    let q = crate::history::HistoryQuery {
+        org: Some(org.to_string()),
+        object: Some(i.name.clone()),
+        exact: true,
+        kind: Some("instance-started".into()),
+        source: Some("incus".into()),
+        since: crate::history::rfc3339_ms(&i.created_at),
+        ..Default::default()
+    };
+    let rows = audit.history_list(
+        &q,
+        &Visibility::Orgs(vec![org.to_string()]),
+        None,
+        None,
+        1000,
+    )?;
+    Ok(rows.len().saturating_sub(1))
+}
+
+fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -> Result<Value> {
+    let i = SandboxInfo::from_api(raw);
+    let config = &i.config;
+    let running = i.status.eq_ignore_ascii_case("running");
+    let code = raw["exit_code"].as_i64();
+    let phase = match i.status.as_str() {
+        "Running" => "Running",
+        "Starting" | "Creating" => "Pending",
+        "Stopped" if code == Some(0) => "Succeeded",
+        "Error" | "Aborted" => "Failed",
+        "Stopped" if code.is_some() => "Failed",
+        _ => "Unknown",
+    };
+    let mut ready = running;
+    let mut message = String::new();
+    let mut ip = None;
+    let mut started = raw["last_used_at"].as_str();
+    let state;
+    if running {
+        state = client.get(&format!("{}/state", path(&i.name)))?;
+        ip = crate::metrics::first_ip(&state);
+        started = state["started_at"].as_str().or(started);
+        let check: Option<Healthcheck> =
+            serde_json::from_str(config.get(CHECK).map_or("null", String::as_str))
+                .map_err(|e| Error::invalid(format!("read {} healthcheck: {e}", i.name)))?;
+        if let Some(probe) = check
+            .map(|h| h.probe())
+            .transpose()
+            .map_err(Error::invalid)?
+            .flatten()
+        {
+            let result = supervise::probe(&Sandbox::get(client, &i.name)?, &probe);
+            ready = result.ok;
+            if !ready {
+                message = "healthcheck failed".into();
+            }
+        }
+    } else if phase == "Unknown" {
+        message.clone_from(&i.status);
+    }
+    Ok(json!({
+        "name": config.get(NAME), "namespace": config.get(NS), "uid": config.get(UID),
+        "instance": i.name, "phase": phase, "ready": ready, "ip": ip,
+        "started_at": started.and_then(crate::history::rfc3339_ms).unwrap_or(0).max(0) / 1000,
+        "restarts": restarts(audit, org, &i)?,
+        "exit_code": code.unwrap_or(if phase == "Failed" { 1 } else { 0 }), "message": message
+    }))
+}
+
+fn find(client: &Client, name: Option<&str>, namespace: Option<&str>) -> Result<Vec<Value>> {
+    let list = client.get("/1.0/instances?recursion=1&filter=config.user.isb.kind%20eq%20pod")?;
+    let mut pods = Vec::new();
+    for v in list
+        .as_array()
+        .ok_or_else(|| Error::invalid("list pods: expected an instance array"))?
+    {
+        let cfg = &v["config"];
+        if cfg[KIND] == "pod"
+            && name.is_none_or(|n| cfg[NAME] == n)
+            && namespace.is_none_or(|n| cfg[NS] == n)
+        {
+            pods.push(v.clone());
+        }
+    }
+    Ok(pods)
+}
+
+fn target(name: &str, namespace: Option<&str>) -> Result<String> {
+    if let Some(ns) = namespace {
+        return instance_name(ns, name);
+    }
+    plan::validate_instance_name(name)?;
+    Ok(name.to_owned())
+}
+
+fn matches(raw: &Value, name: &str, namespace: Option<&str>) -> bool {
+    let cfg = &raw["config"];
+    cfg[KIND] == "pod" && namespace.is_none_or(|ns| cfg[NS] == ns && cfg[NAME] == name)
+}
+
+fn delete(client: &Client, org: &OrgId, c: &Caller, a: Delete) -> Result<Value> {
+    let instance = target(&a.name, a.namespace.as_deref())?;
+    let grace = a.grace_seconds.unwrap_or(30);
+    let _lock = lock(client, &instance)?;
+    if let Some(raw) = client.get_opt(&path(&instance))? {
+        let i = SandboxInfo::from_api(&raw);
+        if !matches(&raw, &a.name, a.namespace.as_deref()) {
+            return Err(Error::AlreadyExists(instance));
+        }
+        owner(&i.config, org, c)?;
+        if grace > 0 && i.status == "Running" {
+            // Incus stops an OCI init gracefully. Force deletion also handles
+            // an init that ignored the signal until its deadline.
+            let sb = Sandbox::get(client, &instance)?;
+            let _ = sb.stop(false, Duration::from_secs(grace.into()));
+        }
+        Sandbox::remove(client, &instance, true)?;
+    }
+    Ok(json!({"ok": true}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Delete {
+    name: String,
+    namespace: Option<String>,
+    grace_seconds: Option<u32>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Filter {
+    name: Option<String>,
+    namespace: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Logs {
+    name: String,
+    namespace: Option<String>,
+    tail: Option<usize>,
+    since: Option<String>,
+}
+
+fn logs(client: &Client, a: Logs) -> Result<Value> {
+    let instance = target(&a.name, a.namespace.as_deref())?;
+    let _lock = lock(client, &instance)?;
+    if !matches(
+        &client.get(&path(&instance))?,
+        &a.name,
+        a.namespace.as_deref(),
+    ) {
+        return Err(Error::NotFound(format!("pod {}", a.name)));
+    }
+    let sb = Sandbox::get(client, &instance)?;
+    let cutoff = a.since.as_deref().map(since_cutoff).transpose()?;
+    let tail = a.tail.unwrap_or(200).min(5000);
+    let text = supervise::logs(&sb, "", true, read_lines(cutoff, tail))?;
+    let mut lines = BTreeMap::from([(instance.clone(), text)]);
+    window_logs(&mut lines, cutoff, tail);
+    Ok(json!({"lines": lines[&instance].lines().collect::<Vec<_>>()}))
+}
+
+fn call(
+    base: &Client,
+    audit: Option<&AuditLog>,
+    tool: &str,
+    mut a: Value,
+    c: &Caller,
+) -> Result<Value> {
+    let org = arg_org(&a)?;
+    crate::org::check_exists(base, &org)?;
+    if let Some(map) = a.as_object_mut() {
+        map.remove("org");
+    }
+    let client = crate::org::client(base, &org);
+    match tool {
+        "pod_apply" => {
+            if let Some(spec) = a["spec"].as_object_mut() {
+                spec.retain(|_, v| {
+                    !(v.is_null()
+                        || v == ""
+                        || v.as_array().is_some_and(Vec::is_empty)
+                        || v.as_object().is_some_and(serde_json::Map::is_empty))
+                });
+            }
+            apply(base, audit, &org, c, args(a)?)
+        }
+        "pod_delete" => delete(&client, &org, c, args(a)?),
+        "pod_logs" => logs(&client, args(a)?),
+        "pod_status" => {
+            let a: Filter = args(a)?;
+            let pods = find(&client, a.name.as_deref(), a.namespace.as_deref())?
+                .iter()
+                .map(|v| status(&client, audit, &org, v))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(json!({"pods": pods}))
+        }
+        _ => Err(Error::invalid("unknown pod tool")),
+    }
+}
+
+/// Register just the pod tools, also used with an isolated test org.
+pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) -> Result<()> {
+    let string = json!({"type":"string"});
+    let argv = json!({"type":"array", "items":string});
+    let map = json!({"type":"object", "additionalProperties":string});
+    let scalar = json!({"type":["integer","string"]});
+    let spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
+        "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map,
+        "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
+        "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
+        "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
+            "properties":{"path":string,"mode":scalar,"content_b64":string}}}
+    }});
+    for (name, description, schema) in [
+        (
+            "pod_apply",
+            "Create or reconcile a Kubernetes pod. Only its owner or an org admin may update it.",
+            obj(
+                json!({"name":string,"namespace":string,"uid":string,"spec":spec}),
+                &["name", "namespace", "uid", "spec"],
+            ),
+        ),
+        (
+            "pod_delete",
+            "Stop and delete an owned pod by instance or namespace and pod name. A missing pod succeeds.",
+            obj(
+                json!({"name":string,"namespace":string,"grace_seconds":{"type":"integer","minimum":0,"default":30}}),
+                &["name"],
+            ),
+        ),
+        (
+            "pod_status",
+            "List Kubernetes pods and readiness in this org.",
+            obj(json!({"name":string,"namespace":string}), &[]),
+        ),
+        (
+            "pod_logs",
+            "Read a pod's main process stdout and stderr by instance or namespace and pod name.",
+            obj(
+                json!({"name":string,"namespace":string,"tail":{"type":"integer","minimum":0},"since":string}),
+                &["name"],
+            ),
+        ),
+    ] {
+        let client = base.clone();
+        let audit = audit.clone();
+        r.register(Tool::new(name, description, schema, move |a,c| call(&client, audit.as_deref(), name, a, c))
+            .annotations(json!({"readOnlyHint": READS.contains(&name), "destructiveHint": name == "pod_delete", "openWorldHint": false})))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::{PrincipalKind, Role};
+    use crate::daemon::tests::{token, user};
+
+    #[test]
+    fn instance_names_fit_and_keep_the_namespace() {
+        let short = instance_name("demo", "nginx").unwrap();
+        assert_eq!(short, "pod-demo-nginx");
+        assert_eq!(target(&short, None).unwrap(), short);
+        assert_eq!(target("nginx", Some("demo")).unwrap(), short);
+        let full = "x".repeat(57);
+        assert_eq!(instance_name("a", &full).unwrap(), format!("pod-a-{full}"));
+        let long = instance_name("a", &format!("{full}1")).unwrap();
+        assert_eq!(long.len(), 63);
+        assert_eq!(&long[56..57], "-");
+        assert!(long[57..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(long, instance_name("a", &format!("{full}2")).unwrap());
+        assert!(instance_name("demo", "../other").is_err());
+    }
+
+    #[test]
+    fn tokens_of_the_same_user_are_distinct_owners() {
+        let org = OrgId::new("acme").unwrap();
+        let caller = token(&[("acme", Role::Member)], &[]);
+        let config = Map::from([(OWNER.into(), identity(&caller))]);
+        let mut other = caller.clone();
+        let Caller::User { principal } = &mut other else {
+            unreachable!()
+        };
+        let PrincipalKind::ApiToken { id, .. } = &mut Arc::make_mut(principal).kind else {
+            unreachable!()
+        };
+        *id += 1;
+        assert!(owner(&config, &org, &other).is_err());
+        assert_eq!(owner(&config, &org, &caller).unwrap(), "token:3");
+        let admin = user(&[("acme", Role::Admin)], false);
+        assert_eq!(owner(&config, &org, &admin).unwrap(), "token:3");
+        assert!(owner(&Map::new(), &org, &caller).is_err());
+    }
+
+    #[test]
+    fn only_process_changes_replace_a_pod() {
+        let revision = |v: Value| args::<Spec>(v).unwrap().revision();
+        let base = json!({"image":"docker:nginx:1.27"});
+        for (key, value) in [
+            ("image", json!("docker:nginx:1.28")),
+            ("entrypoint", json!(["sh"])),
+            ("command", json!(["sleep", "10"])),
+            ("env", json!({"A":"a"})),
+            ("user", json!("1000")),
+            ("working_dir", json!("/srv")),
+        ] {
+            let mut changed = base.clone();
+            changed[key] = value;
+            assert_ne!(revision(base.clone()), revision(changed), "{key}");
+        }
+        let mut updated = base.clone();
+        updated["files"] = json!([{"path":"/tmp/test","mode":420,"content_b64":"eA=="}]);
+        updated["labels"] = json!({"app":"web"});
+        updated["cpus"] = json!("2");
+        assert_eq!(revision(base), revision(updated));
+    }
+
+    #[test]
+    fn even_stale_deadlines_cannot_reap_a_pod() {
+        let labels = Map::from([
+            ("isb.kind".into(), "pod".into()),
+            ("isb.stack".into(), "old".into()),
+            ("isb.expires_at".into(), "2".into()),
+            ("isb.idle_timeout".into(), "1".into()),
+        ]);
+        assert_eq!(crate::sandbox_life::kind_of(&labels), "pod");
+        assert_eq!(crate::sandbox_life::reap_reason(&labels, 10, 1), None);
+    }
+}

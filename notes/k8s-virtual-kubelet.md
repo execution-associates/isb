@@ -92,8 +92,14 @@ isb-vk and isb are built in parallel against this contract. Each tool is
 `POST /orgs/<org>/api/v1/tools/<tool>` with a JSON body, like every isb
 tool. Errors use isb's usual error envelope.
 
-**`pod_apply`** (member). Idempotent by `name`. Creates the instance, or
-reconciles it.
+`pod_apply` and `pod_status` use the bare Kubernetes `name` and `namespace`.
+For `pod_delete` and `pod_logs`, `name` is the `instance` from `pod_status`.
+If `namespace` is supplied, `name` is the bare Kubernetes name instead.
+
+**`pod_apply`** (member). Idempotent by namespace and name. Creates the
+instance or reconciles it. Empty or omitted optional spec fields are unset.
+`user` is a numeric string. `cpus` and `mem_limit` are compose strings giving
+whole CPUs and decimal bytes respectively.
 
 - Request:
   `{name, namespace, uid, spec}`. `spec` holds:
@@ -110,8 +116,8 @@ reconciles it.
   instance). A changed `files` rewrites them in place.
 - Response: `pod_status` for this pod.
 
-**`pod_delete`** (member). `{name, grace_seconds}`. Sends SIGTERM, waits up
-to `grace_seconds`, then deletes the instance. Deleting a missing pod is
+**`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends
+SIGTERM, waits up to `grace_seconds` (default 30), then deletes the instance. Deleting a missing pod is
 not an error.
 
 **`pod_status`** (viewer). `{name?, namespace?}`. Returns
@@ -121,8 +127,13 @@ not an error.
   `Unknown`.
 - `ready` follows the healthcheck. Without one, it means "running".
 
-**`pod_logs`** (viewer). `{name, tail?, since?}` returns `{lines: [..]}`:
-the main process's stdout and stderr. `follow` is phase 1.
+- `started_at` is integer Unix seconds. `restarts` and `exit_code` are integers.
+  A terminal pod reports the main process's exit code.
+
+**`pod_logs`** (viewer). `{name, namespace?, tail?, since?}` returns
+`{lines: [..]}` with the main process's stdout and stderr as an array of
+strings. `tail` is an integer and `since` a duration string such as `10s`.
+`follow` is phase 1.
 
 Exec and file copies reuse `instance_exec`, `instance_file_read` and
 `instance_file_write`, which must accept `kind: pod` instances.
@@ -136,7 +147,9 @@ Exec and file copies reuse `instance_exec`, `instance_file_read` and
 - `user.isb.k8s.namespace`, `user.isb.k8s.name`, `user.isb.k8s.uid`
 - `user.isb.pod.owner=<caller identity>`
 
-**Ownership.** Only the identity in `user.isb.pod.owner`, or an org admin,
+**Ownership.** For an API token the caller identity is `token:<id>`, using the
+stable token ID so two tokens issued to one user are distinct. Only the
+identity in `user.isb.pod.owner`, or an org admin,
 may apply to or delete a pod. The reaper, idle timeout and stack
 controller never touch `kind=pod`.
 

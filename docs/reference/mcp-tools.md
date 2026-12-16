@@ -120,11 +120,11 @@ means every member of the org, *member* means members, admins and owners.
 
 ## Instances
 
-[isb for kubectl users](../guides/kubectl.md): look inside what runs and act on it, by app or by instance. An instance is anything isb manages in the org: an app's replica, a database, a compose service's replica, a sandbox, a build, an org's tunnel.
+[isb for kubectl users](../guides/kubectl.md): look inside what runs and act on it, by app or by instance. An instance is anything isb manages in the org: an app's replica, a database, a compose service's replica, a sandbox, a build, a Kubernetes pod or an org's tunnel.
 
 | Tool | Who | Does |
 |---|---|---|
-| `instance_list` | viewer | Every instance of the org, one row each: `kind` (`app`, `database`, `stack`, `tunnel`, `sandbox`, `build`), owning `app` or `stack` and `service`, `slot`, `revision`, `status`, `health`, `in_rotation`, `ip`, `restarts`, `created_at`, `age_s`, `cpu_pct`, `mem_bytes`. Filters: `app`, `stack`, `service`, `kind`, `status`. |
+| `instance_list` | viewer | Every instance of the org, one row each: `kind` (`app`, `database`, `stack`, `tunnel`, `sandbox`, `build`, `pod`), `namespace` and `pod` for a Kubernetes pod, owning `app` or `stack` and `service`, `slot`, `revision`, `status`, `health`, `in_rotation`, `ip`, `restarts`, `created_at`, `age_s`, `cpu_pct`, `mem_bytes`. Filters: `app`, `stack`, `service`, `kind`, `status`. |
 | `instance_get` | viewer | One instance in full: the row plus image, limits, environment variable **names** (never values), volumes, devices, ports, the domains its service serves and whether traffic reaches it, the last health probe, the files isb delivers into it, labels, and its recent `history` (`history` sets how many rows). |
 | `app_exec` | member | Run argv in one of an app's replicas (default: a running one, healthy and in rotation first; `replica` is the slot, or `instance` its name): exit code, stdout, stderr. `stdin` (at most 1 MiB), `cwd`, `user`, `env`, `timeout` (default 60s, at most 15m; `timed_out` and the output so far when it runs out). Each stream keeps its last 1 MiB (`truncated`). The audit row keeps the argv, the names of `env` and the size of `stdin`. |
 | `instance_exec` | member | The same in any running instance of the org by `name`. |
@@ -139,6 +139,30 @@ means every member of the org, *member* means members, admins and owners.
 
 There is no `port-forward` tool: run `curl` with `app_exec`, or reach an instance's address from another instance in the org.
 
+## Pods
+
+Each pod runs one OCI image in the org's incus project. Only the creating
+identity or an org admin can apply changes or delete it. Two API tokens for
+one user are distinct owners. Use the returned `instance` as `name` for
+`instance_exec`, `instance_file_read` and `instance_file_write`. For `pod_logs`
+and `pod_delete`, pass either the instance as `name` or the Kubernetes `name`
+with `namespace`. The default deletion grace period is 30 seconds.
+`pod_status` reports `started_at` in Unix seconds.
+
+| Tool | Who | Does |
+|---|---|---|
+| `pod_apply` | member | Create or reconcile `name`, `namespace`, `uid`, `spec`. Returns `pod_status` for the pod. Changes to `image`, `entrypoint`, `command`, `env`, `user` or `working_dir` replace the instance. Changes to `files` are written in place. |
+| `pod_delete` | member | Stop `name` with up to `grace_seconds` for shutdown, then delete it. A missing pod succeeds. |
+| `pod_status` | viewer | Filter by `name` and/or `namespace`. Returns `pods` with `name`, `namespace`, `uid`, `instance`, `phase`, `ready`, `ip`, `started_at`, `restarts`, `exit_code` and `message`. Readiness follows the healthcheck or, without one, the running state. |
+| `pod_logs` | viewer | Main process stdout and stderr for `name` as `lines`. Optional `tail` and `since` work as for `app_logs`. Untimestamped console output keeps its tail. |
+
+`spec` takes an `image` such as `docker:nginx:1.27`, argv lists `entrypoint`
+and `command`, maps `env` and `labels`, `working_dir`, numeric `user`, `cpus`,
+`mem_limit`, a compose `healthcheck`, `restart` (`always`, `on-failure` or
+`no`) and `files`. Each file has `path`, `mode` and `content_b64` and is
+written before the first start. Instance names use `pod-<namespace>-<name>`
+with a six-digit hex hash suffix when shortened to 63 characters.
+
 ## Sandboxes
 
 [Sandboxes](../concepts/sandboxes.md); [Sandboxes are short-lived](../concepts/sandboxes.md#sandboxes-are-short-lived).
@@ -146,7 +170,7 @@ There is no `port-forward` tool: run `curl` with `app_exec`, or reach an instanc
 | Tool | Who | Does |
 |---|---|---|
 | `sandbox_create` | member | Create or reconcile one sandbox from a service spec (an object or YAML, `container_name` set), with `expires` (else the spec's `expires`; at most 30 days, never `never`) and `idle_timeout` (the org's defaults otherwise: 24h and 2h) and `wait_ready`. Remote callers' specs are held to the [remote-spec policy](../concepts/security.md#the-remote-spec-policy), and their sandboxes labelled `isb.owner=<identity>`. `spec.egress` confines the sandbox's network to a list of hosts (or none) and gives it [secrets that never enter the guest](../guides/egress.md); a secret the org does not hold is refused. |
-| `sandbox_list` | viewer | Instances, filtered by labels and `kind` (`sandbox`, `replica`, `build`): creator, age, expiry, idle timeout, last activity, limits and use, and `mine`. Remote callers see only instances isb manages. |
+| `sandbox_list` | viewer | Instances, filtered by labels and `kind` (`sandbox`, `replica`, `build`, `pod`): creator, age, expiry, idle timeout, last activity, limits and use, and `mine`. Remote callers see only instances isb manages. |
 | `sandbox_exec` | member | Run argv in a sandbox: exit code, stdout, stderr (each capped at 256 KiB, keeping the end), optional `stdin` text, `user`, `cwd`, `env`, `timeout` (default 10m). |
 | `sandbox_extend` | the sandbox's creator, or admin | Push the expiry out (`by`, default 24h, at most 30 days from now) or change `idle_timeout`. |
 | `sandbox_settings` | member reads, admin changes | The org's defaults for new sandboxes: `sandbox_expiry` (e.g. `24h`, `7d`; at most `30d`) and `sandbox_idle` (e.g. `2h`, or `none`), and `sandbox_volume_ttl` (e.g. `7d`, or `none`): how long a volume a sandbox created is kept once that sandbox is gone and nothing uses it. Without changes it reads; returns `{org, settings: {sandbox_expiry, sandbox_idle, sandbox_volume_ttl}}`. Sandboxes that exist keep their deadlines. |

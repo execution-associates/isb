@@ -67,9 +67,11 @@ pub fn default_for(
     }
 }
 
-/// A stack replica and a build never expire: their controller owns them.
+/// Controllers own replicas, builds and pods. They never expire.
 fn exempt(d: &Desired) -> bool {
-    d.config.contains_key("user.isb.stack") || d.config.contains_key("user.isb.build")
+    d.config.get("user.isb.kind").is_some_and(|v| v == "pod")
+        || d.config.contains_key("user.isb.stack")
+        || d.config.contains_key("user.isb.build")
 }
 
 /// The deadline a sandbox created now gets: unix seconds, `never`, or none

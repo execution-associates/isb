@@ -172,7 +172,7 @@ no `size`. isb gives every instance it creates in such an org a size of its
 own, in the create request: the service's `raw_devices.root.size`
 (`raw_devices: {root: {size: 20GiB}}`, allowed for remote callers without
 `--allow-raw`, since it is only a quota), else 10GiB. That covers stack
-replicas, job runs, builds and sandboxes. The size is
+replicas, job runs, builds, pods and sandboxes. The size is
 not part of a stack service's revision, so setting or lifting a limit never
 rolls a service, and an existing instance is never resized. isb puts no size
 on the org's default profile: incus applies a profile's size to every

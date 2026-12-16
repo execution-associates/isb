@@ -681,7 +681,7 @@ pub fn parse_disk_metrics(text: &str) -> BTreeMap<(String, String), (u64, u64)> 
 /// The instance's address: `eth0`'s first (its NIC on the org's bridge),
 /// then any other interface's. A bridge made inside the instance, such as
 /// Docker's `docker0`, sorts before `eth0` but reaches nothing.
-fn first_ip(state: &Value) -> Option<String> {
+pub fn first_ip(state: &Value) -> Option<String> {
     let mut v6 = None;
     let nets = state["network"].as_object()?;
     let eth0 = nets.get_key_value("eth0");

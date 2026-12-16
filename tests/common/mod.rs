@@ -36,7 +36,7 @@ pub fn test_org() -> isb::org::OrgId {
         // Held until the org is whole, so a signal meanwhile waits for it
         // rather than leaving a half-made org behind.
         let mut created = CREATED.lock().unwrap_or_else(|e| e.into_inner());
-        let base = Client::new();
+        let base = org_setup_client();
         sweep_test_orgs(&base);
         isb::org::ensure(&base, &org, &isb::org::OrgOptions::default(), &mut |l| {
             eprintln!("{l}")
@@ -46,6 +46,15 @@ pub fn test_org() -> isb::org::OrgId {
         org
     })
     .clone()
+}
+
+// On hosts with many bridges, even a synchronous network create can take
+// longer than the default request timeout. Keep setup and teardown bounded.
+fn org_setup_client() -> Client {
+    Client::new().timeouts(isb::Timeouts {
+        request: std::time::Duration::from_secs(180),
+        ..Default::default()
+    })
 }
 
 /// The org [`test_org`] made, until it is removed.
@@ -58,7 +67,7 @@ static CREATED: std::sync::Mutex<Option<isb::org::OrgId>> = std::sync::Mutex::ne
 extern "C" fn remove_test_org() {
     let mut created = CREATED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(org) = created.take() {
-        if let Err(e) = isb::org::remove(&Client::new(), &org, true, &mut |_| {}) {
+        if let Err(e) = isb::org::remove(&org_setup_client(), &org, true, &mut |_| {}) {
             eprintln!("cleanup: org {org}: {e}");
         }
     }

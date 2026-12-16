@@ -27,6 +27,9 @@ pub fn list_instances(client: &Client, stack: &str, service: Option<&str>) -> Re
     for i in v.as_array().into_iter().flatten() {
         let info = crate::sandbox::SandboxInfo::from_api(i);
         let c = &info.config;
+        if c.get("user.isb.kind").is_some_and(|v| v == "pod") {
+            continue;
+        }
         // Filter again: an incus without filter support returns everything.
         if c.get(&format!("user.{LABEL_STACK}")).map(String::as_str) != Some(stack) {
             continue;
