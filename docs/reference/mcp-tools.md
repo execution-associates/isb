@@ -154,7 +154,7 @@ with `namespace`. The default deletion grace period is 30 seconds.
 | `pod_apply` | member | Create or reconcile `name`, `namespace`, `uid`, `spec`. Returns `pod_status` for the pod. Changes to `image`, `entrypoint`, `command`, `env`, `user` or `working_dir` replace the instance. Changes to `files` are written in place. |
 | `pod_delete` | member | Stop `name` with up to `grace_seconds` for shutdown, then delete it. A missing pod succeeds. |
 | `pod_status` | viewer | Filter by `name` and/or `namespace`. Returns `pods` with `name`, `namespace`, `uid`, `instance`, `phase`, `ready`, `ip`, `started_at`, `restarts`, `exit_code` and `message`. Readiness follows the healthcheck or, without one, the running state. |
-| `pod_logs` | viewer | Main process stdout and stderr for `name` as `lines`. Optional `tail` and `since` work as for `app_logs`. Untimestamped console output keeps its tail. |
+| `pod_logs` | viewer | Main process stdout and stderr for `name` as `lines`. Use `tail` (up to 5000 lines), `since` (duration or RFC 3339), `timestamps` (console collection time) and `previous` (last retained attempt). REST `follow` streams [events](http-api.md#pod-logs). |
 
 `spec` takes an `image` such as `docker:nginx:1.27`, argv lists `entrypoint`
 and `command`, maps `env` and `labels`, `working_dir`, numeric `user`, `cpus`,

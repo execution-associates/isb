@@ -83,3 +83,39 @@ fn pod_events(handler: ToolHandler, caller: Caller, mut args: Value, mut page: V
         }),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn log_pages_keep_org_and_cursor_and_apply_tail_once() {
+        let handler: ToolHandler = Arc::new(|args, _| {
+            assert_eq!(
+                args,
+                json!({"name":"pod-web","org":"alpha","follow":true,"cursor":2,"run":"a"})
+            );
+            Ok(json!({"lines":["b"],"done":true}))
+        });
+        let response = pod_events(
+            handler,
+            Caller::Local { uid: None },
+            json!({"name":"pod-web","org":"alpha","follow":true,"tail":1}),
+            json!({"lines":["a"],"cursor":2,"run":"a","done":false}),
+        );
+        let mut data = Vec::new();
+        response.stream.unwrap().lock().unwrap().take().unwrap()(&mut data).unwrap();
+        let data = String::from_utf8(data).unwrap();
+        let events = data
+            .lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events,
+            [
+                json!({"lines":["a"],"done":false}),
+                json!({"lines":["b"],"done":true})
+            ]
+        );
+    }
+}
