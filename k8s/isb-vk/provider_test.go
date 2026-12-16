@@ -245,8 +245,9 @@ func TestPendingDuringColdApply(t *testing.T) {
 func TestArgumentsUseImageEntrypoint(t *testing.T) {
 	pod := examplePod()
 	pod.Spec.Containers[0].Args = []string{"check", "api"}
+	pod.Spec.Containers[0].ImagePullPolicy = v1.PullIfNotPresent
 	s, err := new(services).translate(pod)
-	if err != nil || !s.AppendArgs || !reflect.DeepEqual(s.Command, []string{"check", "api"}) {
+	if err != nil || !s.PreferCached || !s.AppendArgs || !reflect.DeepEqual(s.Command, []string{"check", "api"}) {
 		t.Fatalf("args-only pod: %+v, %v", s, err)
 	}
 }

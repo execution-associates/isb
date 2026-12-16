@@ -138,6 +138,8 @@ struct Spec {
     #[serde(default)]
     append_args: bool,
     #[serde(default)]
+    prefer_cached: bool,
+    #[serde(default)]
     env: Map,
     #[serde(default)]
     dns_search: Vec<String>,
@@ -439,6 +441,9 @@ fn apply(
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
+        if a.spec.prefer_cached {
+            prefer_cached(&client, &mut desired.image);
+        }
         let args = a.spec.append_args.then_some(a.spec.command).flatten();
         create(&client, desired, uploads, policy, args)?;
     }
@@ -483,6 +488,31 @@ fn install_init(client: &Client, name: &str, policy: &str, args: &str) -> Result
 #[cfg(not(target_os = "linux"))]
 fn install_init(_: &Client, _: &str, _: &str, _: &str) -> Result<()> {
     Err(Error::invalid("pod supervision requires a Linux daemon"))
+}
+
+// Match only Incus-managed cache entries from the same project. A tag can
+// have several cached revisions, in which case let Incus resolve it.
+fn cached_image<'a>(source: &plan::ImageSource, images: &'a Value) -> Option<&'a str> {
+    let server = source.server.as_deref()?;
+    let mut matches = images.as_array()?.iter().filter(|image| {
+        let origin = &image["update_source"];
+        image["cached"] == true
+            && origin["protocol"] == "oci"
+            && origin["server"] == server
+            && origin["alias"] == source.alias
+    });
+    let id = matches.next()?["fingerprint"].as_str()?;
+    (matches.next().is_none() && id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(id)
+}
+
+fn prefer_cached(client: &Client, source: &mut plan::ImageSource) {
+    if let Ok(images) = client.get("/1.0/images?recursion=1")
+        && let Some(id) = cached_image(source, &images)
+    {
+        source.server = None;
+        source.alias = id.to_owned();
+    }
 }
 
 fn create(
@@ -847,7 +877,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let map = json!({"type":"object", "additionalProperties":string});
     let scalar = json!({"type":["integer","string"]});
     let spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
-        "image":string, "entrypoint":argv, "command":argv, "append_args":{"type":"boolean"}, "env":map, "labels":map, "dns_search":argv,
+        "image":string, "prefer_cached":{"type":"boolean"}, "entrypoint":argv, "command":argv, "append_args":{"type":"boolean"}, "env":map, "labels":map, "dns_search":argv,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
@@ -943,6 +973,26 @@ mod tests {
         let admin = user(&[("acme", Role::Admin)], false);
         assert_eq!(owner(&config, &org, &admin).unwrap(), "token:3");
         assert!(owner(&Map::new(), &org, &caller).is_err());
+    }
+
+    #[test]
+    fn cached_images_match_exactly_one_oci_source() {
+        let source = plan::ImageSource::parse("docker:nginx:1.28").unwrap();
+        let id = "a".repeat(64);
+        let image = json!({"cached":true, "fingerprint":id, "update_source":{
+            "protocol":"oci", "server":"https://docker.io", "alias":"library/nginx:1.28"
+        }});
+        assert_eq!(cached_image(&source, &json!([image])), Some(id.as_str()));
+        assert!(cached_image(&source, &json!([image, image])).is_none());
+        for (key, value) in [
+            ("protocol", "simplestreams"),
+            ("server", "https://other"),
+            ("alias", "library/nginx:latest"),
+        ] {
+            let mut other = image.clone();
+            other["update_source"][key] = json!(value);
+            assert!(cached_image(&source, &json!([other])).is_none());
+        }
     }
 
     #[test]

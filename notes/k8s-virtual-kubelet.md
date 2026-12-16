@@ -104,6 +104,7 @@ whole CPUs and decimal bytes respectively.
 - Request:
   `{name, namespace, uid, spec}`. `spec` holds:
   - `image`: an isb image reference, such as `docker:nginx:1.27`
+  - `prefer_cached`: optional boolean for `IfNotPresent`. Prefer an unambiguous Incus cache hit for the exact OCI server and alias in this project. Otherwise use the normal pull.
   - `entrypoint`, `command`: argv lists
   - `append_args`: when true, append `command` to the image command Incus supplies. Requires a nonempty `command` and no explicit `entrypoint`. Incus flattens image ENTRYPOINT and CMD, so any default CMD arguments also remain.
   - `env`: a map

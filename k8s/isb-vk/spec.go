@@ -29,19 +29,20 @@ func imageRef(image string) string {
 type spec struct {
 	DNSSearch []string `json:"dns_search,omitempty"`
 	probes
-	Image      string            `json:"image"`
-	Entrypoint []string          `json:"entrypoint,omitempty"`
-	Command    []string          `json:"command,omitempty"`
-	AppendArgs bool              `json:"append_args,omitempty"`
-	Env        map[string]string `json:"env,omitempty"`
-	WorkingDir string            `json:"working_dir,omitempty"`
-	User       string            `json:"user,omitempty"`
-	CPUs       string            `json:"cpus,omitempty"`
-	Memory     string            `json:"mem_limit,omitempty"`
-	Restart    string            `json:"restart"`
-	Labels     map[string]string `json:"labels,omitempty"`
-	Files      []podFile         `json:"files,omitempty"`
-	Dirs       []podDir          `json:"dirs,omitempty"`
+	Image        string            `json:"image"`
+	Entrypoint   []string          `json:"entrypoint,omitempty"`
+	Command      []string          `json:"command,omitempty"`
+	AppendArgs   bool              `json:"append_args,omitempty"`
+	PreferCached bool              `json:"prefer_cached,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
+	WorkingDir   string            `json:"working_dir,omitempty"`
+	User         string            `json:"user,omitempty"`
+	CPUs         string            `json:"cpus,omitempty"`
+	Memory       string            `json:"mem_limit,omitempty"`
+	Restart      string            `json:"restart"`
+	Labels       map[string]string `json:"labels,omitempty"`
+	Files        []podFile         `json:"files,omitempty"`
+	Dirs         []podDir          `json:"dirs,omitempty"`
 }
 
 func (services *services) translate(pod *v1.Pod) (spec, error) {
@@ -60,6 +61,7 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 	c := p.Containers[0]
 	s := spec{Image: imageRef(c.Image), Entrypoint: c.Command, Command: c.Args, WorkingDir: c.WorkingDir, Labels: pod.Labels, Env: services.env(pod), DNSSearch: []string{pod.Namespace + "." + clusterSuffix, clusterSuffix, "cluster.local"}}
 	s.AppendArgs = len(c.Command) == 0 && len(c.Args) > 0
+	s.PreferCached = c.ImagePullPolicy == v1.PullIfNotPresent
 	var uid *int64
 	if p.SecurityContext != nil {
 		uid = p.SecurityContext.RunAsUser
