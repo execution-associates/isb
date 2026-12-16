@@ -114,6 +114,8 @@ whole CPUs and decimal bytes respectively.
   - `healthcheck`: isb's compose shape
   - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
   - `volumes`: optional `[{name, path, read_only?}]`. Each name must already exist as a custom volume in the caller’s org project and pool. Mount at an absolute guest directory without seeding from the image. `read_only` defaults to false. Pod deletion detaches the volume and preserves the data.
+    Optional `fs_group` on a writable volume sets the group and group access
+    on its root, with setgid for new children. It does not rewrite existing files.
   - `startup`, `readiness`, `liveness`: optional independent probes, mutually
     exclusive with `healthcheck`. Each has exactly one of `exec` (argv),
     `http_get` (`{port, path, scheme, headers}` with optional path `/`, scheme
@@ -123,6 +125,8 @@ whole CPUs and decimal bytes respectively.
     and hostname validation for this pinned pod IP.
     Integer `initial_delay_seconds`, `period_seconds`, `timeout_seconds`,
     `failure_threshold`, `success_threshold` default to 0, 10, 1, 3, 1.
+    Startup and liveness accept a positive `termination_grace_period_seconds`
+    for graceful shutdown before a forced stop. Omit it for an immediate stop.
     Only readiness permits more than one consecutive success. Startup gates
     both other probes. Consecutive startup or liveness failures restart
     the instance (stop for `restart: no`). Readiness never restarts it.
@@ -388,8 +392,10 @@ refreshes and app restarts. A new UID starts the sequence over.
 for emptyDirs used by init containers. The name is the pod-local volume
 name. isb derives a private custom volume name from the pod identity, UID
 and volume name, creates it with mode 0777, and removes it on deletion or
-UID change. App-only emptyDirs still use `dirs`. PVCs use `volumes` as
-usual and survive deletion. Each stage gets its own projected files.
+UID change. App-only emptyDirs still use `dirs`.
+An unsized writable memory emptyDir at `/dev/shm` uses each instance’s
+native tmpfs. Contents there do not persist between init stages.
+PVCs use `volumes` as usual and survive deletion. Each stage gets its own projected files.
 
 On the single-app OCI path every init uses a separate restricted OCI instance, even for the same
 image. This costs a create and start per stage and a stopped instance

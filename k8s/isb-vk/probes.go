@@ -24,6 +24,7 @@ type probe struct {
 	Timeout   int32    `json:"timeout_seconds,omitempty"`
 	Failures  int32    `json:"failure_threshold,omitempty"`
 	Successes int32    `json:"success_threshold,omitempty"`
+	Grace     int64    `json:"termination_grace_period_seconds,omitempty"`
 }
 
 type httpGet struct {
@@ -87,7 +88,10 @@ func translateProbe(p *v1.Probe, ports []v1.ContainerPort, readiness bool) (*pro
 		return nil, fmt.Errorf("invalid probe timing or threshold")
 	}
 	if p.TerminationGracePeriodSeconds != nil {
-		return nil, fmt.Errorf("isb does not support probe terminationGracePeriodSeconds")
+		out.Grace = *p.TerminationGracePeriodSeconds
+		if readiness || out.Grace < 1 || out.Grace > 1<<32-1 {
+			return nil, fmt.Errorf("invalid probe terminationGracePeriodSeconds")
+		}
 	}
 	if p.GRPC != nil {
 		return nil, fmt.Errorf("isb does not support gRPC probes")

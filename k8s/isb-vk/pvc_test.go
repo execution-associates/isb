@@ -94,11 +94,16 @@ func TestClaimLifecycle(t *testing.T) {
 	c, err = claims.Update(ctx, c, metav1.UpdateOptions{})
 	check(err)
 	check(p.provision(ctx, key))
+	pod.Spec.SecurityContext = &v1.PodSecurityContext{FSGroup: new(int64(26))}
 	for _, flags := range [][2]bool{{false, false}, {true, false}, {false, true}} {
 		pod.Spec.Volumes[0].PersistentVolumeClaim.ReadOnly = flags[0]
 		pod.Spec.Containers[0].VolumeMounts[0].ReadOnly = flags[1]
 		check(v.render(ctx, &s))
-		if !slices.Equal(s.Volumes, []podVolume{{"pvc-uid", "/data", flags[0] || flags[1]}}) || len(s.Dirs) > 0 {
+		want := podVolume{Name: "pvc-uid", Path: "/data", ReadOnly: flags[0] || flags[1]}
+		if !want.ReadOnly {
+			want.FSGroup = pod.Spec.SecurityContext.FSGroup
+		}
+		if !slices.Equal(s.Volumes, []podVolume{want}) || len(s.Dirs) > 0 {
 			t.Fatal("wrong mount")
 		}
 	}

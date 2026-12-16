@@ -327,7 +327,7 @@ fn ordered_init_containers() {
     "empty_dirs":[{"name":"tools","path":"/tools","read_only":true}],
     "init_containers":[
         {"name":"write","spec":{"image":"docker:busybox:1.37","user":"1234","command":["sh","-ec","echo preparing; printf '#!/bin/sh\nexit 0\n' > /out/run; chmod 700 /out/run; sleep 2"],"empty_dirs":[{"name":"tools","path":"/out"}]}},
-        {"name":"check","spec":{"image":"docker:busybox:1.37","user":"1234","command":["sh","-ec","test -x /data/run"],"empty_dirs":[{"name":"tools","path":"/data"}]}}
+        {"name":"check","spec":{"image":"docker:busybox:1.37","user":"1234","command":["sh","-ec","test -x /data/run; test $(id -u) = 1234; echo ready > /dev/termination-log"],"empty_dirs":[{"name":"tools","path":"/data"}]}}
     ]}});
     let run = |request: &Value| {
         let start = Instant::now();

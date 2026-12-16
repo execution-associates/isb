@@ -109,3 +109,21 @@ func TestInitProgressAndLogs(t *testing.T) {
 		t.Fatal("init log missing")
 	}
 }
+
+func TestNativeSharedMemory(t *testing.T) {
+	p, ch := volumeProvider(t, fake.NewClientset())
+	pod := examplePod()
+	pod.Spec.Volumes = []v1.Volume{{Name: "shm", VolumeSource: v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{Medium: v1.StorageMediumMemory}}}}
+	mounts := []v1.VolumeMount{{Name: "shm", MountPath: "/dev/shm"}}
+	pod.Spec.Containers[0].VolumeMounts = mounts
+	pod.Spec.InitContainers = []v1.Container{{Name: "init", Image: "busybox", VolumeMounts: mounts}}
+	if err := p.CreatePod(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	s := nextSpec(t, ch)
+	for _, stage := range []spec{s, s.Init[0].Spec} {
+		if len(stage.Dirs) != 0 || len(stage.EmptyDirs) != 0 {
+			t.Fatal("projected a volume over the native shared memory mount")
+		}
+	}
+}
