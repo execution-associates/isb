@@ -660,7 +660,7 @@ notes, and add one line to the K8s log when you stop.
 
   Remove these from the refusal list.
   **Verify:** unit tests against a fake API server and a fake isb.
-- [~] (astra-k1.4) K1.4 Probes and resources (isb-vk `spec.go` probe and resource
+- [x] (de937cb) K1.4 Probes and resources (isb-vk `spec.go` probe and resource
   mapping, isb healthcheck only if needed). Readiness, liveness and
   startup probes map onto isb healthchecks for exec, httpGet and
   tcpSocket. httpGet and tcpSocket must work in shell-less images, so isb
@@ -735,6 +735,7 @@ notes, and add one line to the K8s log when you stop.
 - 2026-12-16: K1.5 merged (824b9c0): interactive exec and attach with TTY and resize, TCP port-forward from isb-vk, and `pod_logs` with follow (SSE), timestamps, previous and since. Go fakes, `scripts/check.sh` (1,200 tests) and a throwaway-org nginx run with real attach and previous-after-restart pass. Log times are when isb read the console, not when the app wrote it.
 - 2026-12-16: K1.2 merged (a30d681): `pod_dns_set` publishes `cluster.local` records into the org DNS; every org bridge answers `cluster.local` locally; pods get the Kubernetes search path and Service env vars. Verified live with two OCI pods in a throwaway org (`web`, `web.demo`, the Service FQDN and a headless pod name). NXDOMAIN is checked by config and unit tests only. The merged tree with K1.3 and K1.5 passes `go test` and `scripts/check.sh`.
 - 2026-12-16: K1.0 merged (6088768): OCI replicas got their file secrets twice, the second time while the process could be reading them (stack/controller.rs); now once. Systemd-only files are no longer written into OCI images. isb-vk waits for its own certificate, so BusyBox is gone, and the signer uses `isb cp`. A non-root distroless CoreDNS ran as stack replica and pod. The original Broken pipe was not reproduced. The merged tree passes `go test` and `scripts/check.sh`.
+- 2026-12-16: K1.4 merged (de937cb): `pod_apply` takes independent `startup`, `readiness` and `liveness` probes (exec, http_get, tcp_socket), run by the daemon against the pod IP so shell-less images work. Only startup and liveness failures restart; readiness drives Ready. Limits win over requests. An nginx pod kept its PID on readiness failure and restarted on liveness failure. The merged tree passes `go test` and `scripts/check.sh` (the merge needed `gofmt` and a test call updated to the services receiver).
 
 ## Log
 
