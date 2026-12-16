@@ -70,10 +70,12 @@ func (s *services) start(ctx context.Context, k kubernetes.Interface, c client, 
 		s.current.Store(view)
 		return publishExposure(ctx, k, c, events, objects, ing.GetStore().List())
 	}
-	if err := refresh(); err != nil {
+	if err := refresh(); err != nil && s.current.Load() == nil {
 		return err
 	}
 	go func() {
+		// Retry an initial exposure or status failure without blocking pod startup.
+		enqueue(nil)
 		// Reinstall routes after replacement of the stack worker.
 		replay := time.NewTicker(30 * time.Second)
 		defer replay.Stop()

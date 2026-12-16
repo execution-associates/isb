@@ -48,6 +48,7 @@ pub(super) const WRITES: &[&str] = &[
     "pod_apply",
     "pod_dns_set",
     "service_vip_set",
+    "ingress_set",
     "pod_delete",
     "app_exec",
     "stack_exec",
@@ -227,6 +228,12 @@ pub(super) fn details(a: &crate::server::mcp::Audited) -> Value {
 /// The `kubectl`-shaped tools.
 pub(super) fn register(r: &mut Registry, d: &Arc<Daemon>, ann: &Ann) -> Result<()> {
     pods::register(r, d.client.clone(), Some(d.audit.clone()))?;
+    pods::exposure::register(
+        r,
+        d.client.clone(),
+        d.ingress.clone(),
+        d.ctl.balancer().clone(),
+    )?;
     look::register(r, d, ann)?;
     exec::register(r, d, ann)?;
     act::register(r, d, ann)?;

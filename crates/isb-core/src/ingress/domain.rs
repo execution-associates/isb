@@ -22,8 +22,14 @@ pub struct Route {
     pub service: String,
     /// Lowercase; `auto` already resolved.
     pub host: String,
-    /// `/` or a prefix without a trailing slash.
+    /// An exact path or a prefix with trailing slashes removed.
     pub path: String,
+    #[serde(default)]
+    /// Match only the given path. Stack domains use prefix matching.
+    pub exact: bool,
+    #[serde(default)]
+    /// Kubernetes Service address instead of stack replicas.
+    pub vip: Option<IpAddr>,
     /// The replicas' port; `None` for a redirect.
     pub port: Option<u16>,
     pub https: bool,
@@ -257,6 +263,8 @@ pub fn routes_for(
                 redirect: Some(format!("{scheme}://{host}")),
                 strip_prefix: false,
                 generated: true,
+                exact: false,
+                vip: None,
                 auto,
             });
         }
@@ -271,6 +279,8 @@ pub fn routes_for(
             redirect: d.redirect.clone(),
             strip_prefix: d.strip_prefix,
             generated: false,
+            exact: false,
+            vip: None,
             auto,
         });
     }
@@ -413,11 +423,12 @@ pub fn resolve(routes: &[Route], previous: &[Claim], now: u64) -> Resolution {
             });
             continue;
         }
-        if let Some(a) = out
-            .accepted
-            .iter()
-            .find(|a| a.org == r.org && a.host == r.host && a.path == r.path)
-        {
+        if let Some(a) = out.accepted.iter().find(|a| {
+            a.org == r.org
+                && a.host == r.host
+                && a.path == r.path
+                && (a.exact == r.exact || a.vip.is_none() || r.vip.is_none())
+        }) {
             out.conflicts.push(Conflict {
                 route: r.clone(),
                 reason: format!(
@@ -467,6 +478,8 @@ mod tests {
             redirect: None,
             strip_prefix: false,
             generated: false,
+            exact: false,
+            vip: None,
             auto: false,
         }
     }
@@ -667,6 +680,19 @@ mod tests {
         // The holder leaves: the next claimant gets the name.
         let res = resolve(std::slice::from_ref(&ra), &prev, 300);
         assert_eq!(res.accepted, vec![ra]);
+    }
+
+    #[test]
+    fn exact_and_prefix_can_share_an_ingress_path() {
+        let mut p = route("org", "@ingress", "api", "app.example.test", "/api");
+        p.vip = Some("10.0.0.193".parse().unwrap());
+        let mut exact = p.clone();
+        exact.exact = true;
+        let mut other = exact.clone();
+        other.org = org("other");
+        let res = resolve(&[p, exact, other], &[], 1);
+        assert_eq!(res.accepted.len(), 2);
+        assert_eq!(res.conflicts.len(), 1);
     }
 
     #[test]

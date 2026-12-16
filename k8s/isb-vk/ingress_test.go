@@ -79,3 +79,32 @@ func TestIngressAndLoadBalancer(t *testing.T) {
 		t.Fatal("stale status")
 	}
 }
+
+func TestRefusedPublication(t *testing.T) {
+	svc, _ := servicePair("team", "web", "10.0.0.3", 8080, 80)
+	svc.Spec.Type = v1.ServiceTypeLoadBalancer
+	svc.Status.LoadBalancer.Ingress = []v1.LoadBalancerIngress{{IP: "127.0.0.1"}}
+	node := svc.DeepCopy()
+	node.Name = "unmanaged"
+	node.Spec.Type = v1.ServiceTypeNodePort
+	k := fake.NewSimpleClientset(svc, node)
+	events := record.NewFakeRecorder(4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req exposure
+		if json.NewDecoder(r.Body).Decode(&req) != nil || len(req.Ports) != 1 || req.Ports[0].ID != "Service/team/web" {
+			t.Error("unexpected published ports")
+		}
+		w.Write([]byte(`{"result":{"ip":"127.0.0.1","errors":{"Service/team/web":"in use"}}}`))
+	}))
+	defer server.Close()
+	if err := publishExposure(t.Context(), k, client{tools: server.URL + "/"}, events, []any{svc, node}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := k.CoreV1().Services("team").Get(t.Context(), "web", metav1.GetOptions{})
+	if err != nil || len(got.Status.LoadBalancer.Ingress) != 0 {
+		t.Fatal("stale address", err)
+	}
+	if len(events.Events) != 2 || !strings.Contains(<-events.Events, "UnsupportedNodePort") || !strings.Contains(<-events.Events, "PublishFailed") {
+		t.Fatal("missing warnings")
+	}
+}
