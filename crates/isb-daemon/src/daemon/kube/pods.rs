@@ -455,6 +455,10 @@ fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -
         .filter(|code| *code >= 0)
         .or_else(|| raw["exit_code"].as_i64());
     let phase = match i.status.as_str() {
+        // The supervisor publishes a final code before the Incus shutdown
+        // hook finishes. Direct GET and list can disagree during that window.
+        _ if supervised && code == Some(0) => "Succeeded",
+        _ if supervised && code.is_some() => "Failed",
         "Running" if running => "Running",
         "Running" | "Starting" | "Creating" => "Pending",
         "Stopped" if code == Some(0) => "Succeeded",
@@ -855,7 +859,7 @@ mod tests {
                         assert_eq!(markers, ["\x1eisb-pod-restart:1\x1f"]);
                     }
                     let reapplied = invoke("pod_apply", request.clone());
-                    assert_eq!(reapplied["phase"], phase);
+                    assert_eq!(reapplied["phase"], phase, "{reapplied}");
                     assert_eq!(reapplied["restarts"], restarts);
                     break;
                 }
