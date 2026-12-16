@@ -27,8 +27,6 @@ func imageRef(image string) string {
 }
 
 type spec struct {
-	Files      []podFile         `json:"files,omitempty"`
-	Dirs       []podDir          `json:"dirs,omitempty"`
 	Image      string            `json:"image"`
 	Entrypoint []string          `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command,omitempty"`
@@ -39,6 +37,8 @@ type spec struct {
 	Memory     string            `json:"mem_limit,omitempty"`
 	Restart    string            `json:"restart"`
 	Labels     map[string]string `json:"labels,omitempty"`
+	Files      []podFile         `json:"files,omitempty"`
+	Dirs       []podDir          `json:"dirs,omitempty"`
 }
 
 func translate(pod *v1.Pod) (spec, error) {
@@ -74,17 +74,14 @@ func translate(pod *v1.Pod) (spec, error) {
 	if uid != nil {
 		s.User = strconv.FormatInt(*uid, 10)
 	}
+	if err := validateEnv(pod); err != nil {
+		return spec{}, err
+	}
 	for _, e := range c.Env {
-		if r := e.ValueFrom; r != nil {
-			if r.ConfigMapKeyRef == nil && r.SecretKeyRef == nil && r.FieldRef == nil {
-				return spec{}, errors.New("unsupported valueFrom source")
-			}
-			if r.FieldRef != nil {
-				if _, err := field(pod, r.FieldRef.FieldPath); err != nil {
-					return spec{}, err
-				}
-			}
+		if e.ValueFrom != nil {
+			continue
 		}
+		s.Env[e.Name] = e.Value
 	}
 	// Quantity.Value rounds up to the whole CPUs that isb allocates.
 	if cpu := c.Resources.Limits.Cpu(); cpu.Sign() > 0 {
@@ -104,4 +101,20 @@ func translate(pod *v1.Pod) (spec, error) {
 		return spec{}, fmt.Errorf("unsupported restartPolicy %q", p.RestartPolicy)
 	}
 	return s, nil
+}
+
+func validateEnv(pod *v1.Pod) error {
+	for _, e := range pod.Spec.Containers[0].Env {
+		r := e.ValueFrom
+		if r == nil || r.SecretKeyRef != nil || r.ConfigMapKeyRef != nil {
+			continue
+		}
+		if r.FieldRef == nil {
+			return errors.New("unsupported valueFrom source")
+		}
+		if _, err := field(pod, r.FieldRef.FieldPath); err != nil {
+			return err
+		}
+	}
+	return nil
 }

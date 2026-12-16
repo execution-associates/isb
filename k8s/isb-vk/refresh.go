@@ -110,7 +110,8 @@ func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.
 	m := &p.volumes
 	// VK starts the pod and source informers concurrently. An unsynced
 	// cache could permanently omit optional values from the environment.
-	if !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
+	c := pod.Spec.Containers[0]
+	if (len(c.EnvFrom) > 0 || len(c.Env) > 0 || len(c.VolumeMounts) > 0) && !cache.WaitForCacheSync(ctx.Done(), m.synced...) {
 		return ctx.Err()
 	}
 	if err := m.resolveEnv(pod, s.Env); err != nil {

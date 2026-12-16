@@ -13,12 +13,12 @@ import (
 )
 
 type provider struct {
-	volumes volumeManager
 	client
 	events record.EventRecorder
 	// pod_status omits the original spec. Keep immutable snapshots for VK's
 	// update comparisons. On restart VK replays pod_apply idempotently.
 	applied  sync.Map // types.NamespacedName -> *v1.Pod
+	volumes  volumeManager
 	creating sync.Map // types.NamespacedName -> *v1.Pod while pod_apply is in flight
 }
 
