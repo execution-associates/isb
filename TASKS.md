@@ -557,7 +557,7 @@ notes, and add one line to the K8s log when you stop.
 ### Phase 0: spike
 
 - [x] K0.1 Design and pod API contract (`notes/k8s-virtual-kubelet.md`).
-- [!] (astra-k0.2, blocked: auto mode refused the daemon wiring edits; draft 276cbca, does not compile) K0.2 isb: the `pod` instance kind. Add the `pod_apply`, `pod_delete`,
+- [x] (fd1f127) K0.2 isb: the `pod` instance kind. Add the `pod_apply`, `pod_delete`,
   `pod_status` and `pod_logs` daemon tools, exactly as the contract says.
   `instance_exec` and the `instance_file_*` tools must accept pods. The
   reaper, idle timeout and stack controller must skip `user.isb.kind=pod`.
@@ -586,6 +586,9 @@ notes, and add one line to the K8s log when you stop.
   create, status sync, delete and logs; `go vet` clean; a static binary builds
   (`CGO_ENABLED=0`). A Dockerfile is included; K0.5 builds the image with
   isb's `build_run` on isb-test.
+  Gap found in K0.2: incus exposes no exit code for a stopped instance, so a
+  finished pod reports `Unknown` with `exit_code` 0. Job and CronJob status
+  depend on it; fix in phase 1.
 - [ ] K0.5 End to end on isb-test (after K0.2 to K0.4 are merged): deploy
   K0.3 plus isb-vk in org `k8s-test`. Then: an nginx Deployment scales from
   1 to 3 and rolls to a new image; `kubectl logs` and `kubectl exec` work;
@@ -606,6 +609,7 @@ here once K0.5 passes.
 - 2026-12-16: K0.3 (4a8c7dc) verified K3s v1.37.3+k3s1 with `--disable-agent` (CoreDNS off too) in the preview VM, org `k8s-test`, while isb-test was down. Readiness, namespaces and the kube-system UID survived a replica replacement. Stack `k8s` stays up in the preview for K0.5; the preview mounts the K0.3 worktree at /src.
 
 - 2026-12-16: K0.4 (astra-k0.4, 298a906) passed fake HTTP tests, vet and static build in dev-base. K0.5 needs the kubelet serving keypair, client CA, API server client CN and node IP.
+- 2026-12-16: K0.2 merged (fd1f127): `scripts/check.sh` passed, and in a throwaway org an nginx pod went Running with an IP, had files rewritten in place, served logs and was deleted twice. Release binary for K0.5 kept at `~/scratch/isb-k8s/isb` (sha256 ad77cb1c…). Stopped pods without an incus exit code report Unknown.
 
 ## Log
 
