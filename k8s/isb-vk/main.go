@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"log"
@@ -40,10 +42,26 @@ func run(ctx context.Context) error {
 	key := flag.String("tls-key", "", "kubelet private key file")
 	ca := flag.String("client-ca", "", "CA for the API server's kubelet client certificate")
 	cn := flag.String("client-cn", "kube-apiserver-kubelet-client", "required API server client common name")
+	tokenFile := flag.String("token-file", "", "read isb token from this file instead of ISB_TOKEN")
+	wait := flag.Bool("wait-for-cert", false, "wait for a serving certificate and use its IP SAN as the node IP")
 	flag.Parse()
 	base, org, token := strings.TrimRight(os.Getenv("ISB_URL"), "/"), os.Getenv("ISB_ORG"), os.Getenv("ISB_TOKEN")
+	if *tokenFile != "" {
+		b, err := os.ReadFile(*tokenFile)
+		if err != nil {
+			return err
+		}
+		token = strings.TrimSpace(string(b))
+	}
 	if base == "" || org == "" || token == "" {
 		return fmt.Errorf("ISB_URL, ISB_ORG and ISB_TOKEN are required")
+	}
+	if *wait {
+		addr, err := waitForCert(ctx, *cert)
+		if err != nil {
+			return err
+		}
+		*ip = addr
 	}
 	if net.ParseIP(*ip) == nil || *cn == "" {
 		return fmt.Errorf("set -node-ip and a nonempty -client-cn")
@@ -102,5 +120,36 @@ func configureNode(n *v1.Node, ip string, capacity v1.ResourceList) {
 	n.Status.Conditions = []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue, Reason: "KubeletReady", LastHeartbeatTime: now, LastTransitionTime: now}}
 	for _, t := range []v1.NodeConditionType{v1.NodeMemoryPressure, v1.NodeDiskPressure, v1.NodePIDPressure, v1.NodeNetworkUnavailable} {
 		n.Status.Conditions = append(n.Status.Conditions, v1.NodeCondition{Type: t, Status: v1.ConditionFalse, LastHeartbeatTime: now, LastTransitionTime: now})
+	}
+}
+
+// The signer only knows the address after the instance starts. A copy can
+// expose a partial file, so wait for the complete PEM block before parsing.
+func waitForCert(ctx context.Context, path string) (string, error) {
+	if path == "" {
+		return "", fmt.Errorf("-wait-for-cert requires -tls-cert")
+	}
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		data, err := os.ReadFile(path)
+		if err != nil && !os.IsNotExist(err) {
+			return "", err
+		}
+		if block, _ := pem.Decode(data); block != nil {
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				return "", err
+			}
+			if len(cert.IPAddresses) != 1 {
+				return "", fmt.Errorf("expected one node IP in %s", path)
+			}
+			return cert.IPAddresses[0].String(), nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-tick.C:
+		}
 	}
 }

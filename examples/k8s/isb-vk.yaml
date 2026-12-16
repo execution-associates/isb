@@ -23,12 +23,10 @@ services:
       - {source: vk-client-ca, uid: 65532, mode: '0400'}
       - {source: vk-key, uid: 65532, mode: '0400'}
     command:
-      - /busybox
-      - sh
-      - -ec
-      - |
-        until [ -s /tmp/node.crt ]; do /busybox sleep 1; done
-        read -r NODE_IP < /tmp/node.ip
-        read -r ISB_TOKEN < /run/secrets/vk-token || true
-        export NODE_IP ISB_TOKEN
-        exec /isb-vk -tls-cert /tmp/node.crt -tls-key /run/secrets/vk-key -client-ca /run/secrets/vk-client-ca -client-cn system:apiserver
+      - /isb-vk
+      - -token-file=/run/secrets/vk-token
+      - -wait-for-cert
+      - -tls-cert=/tmp/node.crt
+      - -tls-key=/run/secrets/vk-key
+      - -client-ca=/run/secrets/vk-client-ca
+      - -client-cn=system:apiserver
