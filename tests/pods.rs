@@ -297,3 +297,88 @@ fn persistent_pod_volume() {
     isb::volume::remove(&client, &pool, volume).unwrap();
     assert!(isb::volume::get(&client, &pool, volume).unwrap().is_none());
 }
+
+#[test]
+fn ordered_init_containers() {
+    if !common::enabled() {
+        return;
+    }
+    let org = common::test_org();
+    let base = Client::new().timeouts(isb::Timeouts {
+        request: Duration::from_secs(180),
+        ..Default::default()
+    });
+    let (client, pool) = isb::volume_backup::org_pool(&base, &org).unwrap();
+    let mut registry = Registry::new();
+    isb::daemon::pods::register(&mut registry, base, None).unwrap();
+    let call = |tool: &str, mut args: Value| {
+        args["org"] = json!(org);
+        let t = registry.tools().iter().find(|t| t.name == tool).unwrap();
+        (t.handler)(args, &Caller::Local { uid: None }).unwrap_or_else(|e| panic!("{tool}: {e}"))
+    };
+    let id = json!({"namespace":"demo","name":"ordered"});
+    let app = "pod-demo-ordered";
+    let mut request = json!({"namespace":"demo","name":"ordered","uid":"first","spec":{
+    "image":"docker:alpine:3.22","user":"1234","restart":"no","command":["/tools/run"],
+    "empty_dirs":[{"name":"tools","path":"/tools","read_only":true}],
+    "init_containers":[
+        {"name":"write","spec":{"image":"docker:busybox:1.37","user":"1234","command":["sh","-ec","echo preparing; printf '#!/bin/sh\nexit 0\n' > /out/run; chmod 700 /out/run; sleep 2"],"empty_dirs":[{"name":"tools","path":"/out"}]}},
+        {"name":"check","spec":{"image":"docker:busybox:1.37","user":"1234","command":["sh","-ec","test -x /data/run"],"empty_dirs":[{"name":"tools","path":"/data"}]}}
+    ]}});
+    let run = |request: &Value| {
+        let start = Instant::now();
+        let mut row = call("pod_apply", request.clone())["pods"][0].take();
+        loop {
+            eprintln!("stage {} {}", row["instance"], row["phase"]);
+            if row["phase"] == "Succeeded" || row["phase"] == "Failed" {
+                return row;
+            }
+            assert!(start.elapsed() < Duration::from_secs(180), "{row}");
+            std::thread::sleep(Duration::from_millis(750));
+            let last = row["init_statuses"].as_array().unwrap().last().unwrap();
+            row = if row["initializing"] == true && last["phase"] == "Succeeded" {
+                call("pod_apply", request.clone())
+            } else {
+                call("pod_status", id.clone())
+            }["pods"][0]
+                .take();
+        }
+    };
+    let row = run(&request);
+    assert_eq!(row["phase"], "Succeeded", "{row}");
+    assert_eq!(row["instance"], app);
+    assert_eq!(row["init_statuses"][0]["name"], "write");
+    assert_eq!(row["init_statuses"][1]["name"], "check");
+    for init in row["init_statuses"].as_array().unwrap() {
+        assert_eq!(init["exit_code"], 0);
+        assert_eq!(init["phase"], "Succeeded");
+        assert_eq!(init["restarts"], 0);
+    }
+    let first = row["init_statuses"][0]["instance"].clone();
+    let log = call("pod_logs", json!({"name":first}));
+    assert!(log["lines"].to_string().contains("preparing"), "{log}");
+    assert_eq!(
+        call("pod_apply", request.clone())["pods"][0]["init_statuses"],
+        row["init_statuses"]
+    );
+    let disk =
+        Sandbox::get(&client, app).unwrap().info().unwrap().config["user.isb.pod.empty"].clone();
+    request["uid"] = json!("replacement");
+    request["spec"]["init_containers"][0]["spec"]["command"] = json!(["sh", "-c", "exit 7"]);
+    let failed = run(&request);
+    assert_eq!(failed["phase"], "Failed", "{failed}");
+    assert_eq!(failed["init_statuses"].as_array().unwrap().len(), 1);
+    assert_eq!(failed["init_statuses"][0]["exit_code"], 7);
+    assert_eq!(failed["init_statuses"][0]["restarts"], 0);
+    assert!(Sandbox::get(&client, app).unwrap_err().is_not_found());
+    assert!(isb::volume::get(&client, &pool, &disk).unwrap().is_none());
+    let disk = Sandbox::get(&client, failed["instance"].as_str().unwrap())
+        .unwrap()
+        .info()
+        .unwrap()
+        .config["user.isb.pod.empty"]
+        .clone();
+    call("pod_delete", json!({"name":failed["instance"]}));
+    assert!(isb::volume::get(&client, &pool, &disk).unwrap().is_none());
+    assert_eq!(call("pod_status", id), json!({"pods":[]}));
+}

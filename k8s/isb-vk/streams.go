@@ -22,11 +22,11 @@ func (p *provider) instance(ctx context.Context, ns, name, container string) (st
 	if err != nil {
 		return "", err
 	}
-	if len(pod.Spec.Containers) != 1 || pod.Spec.Containers[0].Name != container {
-		return "", errdefs.NotFoundf("container %q not found", container)
-	}
 	row, err := p.lookup(ctx, pod)
-	return row.Instance, err
+	if err != nil {
+		return "", err
+	}
+	return row.containerInstance(pod, container)
 }
 
 func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container string, o api.ContainerLogOpts) (io.ReadCloser, error) {

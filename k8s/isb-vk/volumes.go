@@ -260,6 +260,7 @@ func validateVolumes(p *v1.Pod) error {
 func (v *projection) render(ctx context.Context, s *spec) error {
 	v.files = map[string]podFile{}
 	s.Files = nil
+	s.EmptyDirs = nil
 	s.Dirs = nil
 	s.Volumes = nil
 	for _, m := range v.pod.Spec.Containers[0].VolumeMounts {
@@ -281,6 +282,10 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 			}
 			dir := podDir{path.Clean(m.MountPath), 0755}
 			if vol.EmptyDir != nil {
+				if sharedEmptyDir(v.pod, vol.Name) {
+					s.EmptyDirs = append(s.EmptyDirs, podVolume{vol.Name, dir.Path, m.ReadOnly})
+					continue
+				}
 				dir.Mode = 0777
 			}
 			s.Dirs = append(s.Dirs, dir)
@@ -294,7 +299,7 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 	for _, k := range slices.Sorted(maps.Keys(v.files)) {
 		s.Files = append(s.Files, v.files[k])
 	}
-	return nil
+	return v.renderInit(ctx, s)
 }
 
 func (v *projection) write(ctx context.Context, root string, def *int32, item v1.VolumeProjection) error {

@@ -74,6 +74,9 @@ func (p *provider) syncStatuses(ctx context.Context) {
 func (p *provider) publish(key types.NamespacedName, pod, next *v1.Pod) {
 	defer p.volumes.lock(key)()
 	if p.applied.CompareAndSwap(key, pod, next) {
+		if p.volumes.queue != nil && p.advanceInit(key) {
+			p.volumes.queue.Add(key)
+		}
 		p.notify(next.DeepCopy())
 	}
 }
