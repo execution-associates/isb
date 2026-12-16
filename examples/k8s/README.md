@@ -215,3 +215,19 @@ warning event and the controller does not fetch those Secrets. Check
 The node refreshes `ingress_set` every 30 seconds. A dedicated Kubernetes
 identity needs get/create on IngressClasses, list/watch on Ingresses and
 Services and update on both status subresources.
+
+## NetworkPolicy
+
+Use a native Linux bridge with nftables and the Incus API extension
+`network_bridge_acl_devices`. The node needs cluster-wide list and watch on
+pods, namespaces and NetworkPolicies (see `isb-vk-rbac.yaml`). Inspect the
+node log for failed `pod_acl_set` snapshots. Policy converges asynchronously.
+Established connections can survive policy changes, so test with new ones.
+
+Direct pod IPv4 traffic and headless DNS support ingress and egress selectors,
+IP blocks with exceptions, TCP and UDP ranges and named pod ports. A rule for
+SCTP grants nothing. DNS to the gateway, host probes and node port-forward
+remain available. ClusterIP is a TCP proxy. Egress sees the Service IP and
+Service port. Backend ingress always allows the VIP worker, including traffic
+via Ingress and LoadBalancer. **An ingress deny does not protect a backend
+from clients using a ClusterIP.** Use a headless Service for source filtering.

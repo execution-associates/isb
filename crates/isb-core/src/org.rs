@@ -108,6 +108,7 @@ pub mod boot_delay;
 pub mod disk;
 mod ensure;
 mod names;
+pub mod pod_acl;
 pub use ensure::{Names, ensure_service_names};
 pub use names::{ensure_all_service_names, ensure_default, names, of_project};
 pub(crate) mod limits;

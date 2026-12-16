@@ -1,5 +1,6 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
+mod acl;
 pub mod exposure;
 mod hostname;
 mod metrics;
@@ -868,6 +869,7 @@ fn call(
             stages::apply(workers, base, audit, &org, c, args(a)?)
         }
         "service_vip_set" => vip::set(base, &client, &org, c, args(a)?),
+        "pod_acl_set" => acl::set(base, &client, &org, &identity(c), args(a)?),
         "pod_dns_set" => dns_set(&client, &org, c, args(a)?),
         "pod_delete" => stages::delete(workers, &client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
@@ -906,6 +908,11 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let init = json!({"type":"object","required":["name","spec"],"additionalProperties":false,"properties":{"name":string,"spec":spec}});
     spec["properties"]["init_containers"] = json!({"type":"array","items":init});
     for (name, description, schema) in [
+        (
+            "pod_acl_set",
+            "Replace the caller’s pod NIC policies. Omitted pods become open.",
+            acl::schema(),
+        ),
         (
             "pod_apply",
             "Create or reconcile a Kubernetes pod. Only its owner or an org admin may update it.",

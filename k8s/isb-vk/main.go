@@ -94,6 +94,9 @@ func run(ctx context.Context) error {
 		if err := p.services.start(ctx, p.volumes.kube, p.client, p.events); err != nil {
 			return err
 		}
+		if err := watchPolicies(ctx, p.volumes.kube, p.client); err != nil {
+			return err
+		}
 		if err := (provisioner{p.volumes.kube, p.client, p.events}).start(ctx); err != nil {
 			return err
 		}
