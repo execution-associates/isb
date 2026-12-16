@@ -615,7 +615,7 @@ notes, and add one line to the K8s log when you stop.
 
 ### Phase 1: charts whose pods talk to each other
 
-- [~] (astra-k1.0) K1.0 isb bug: deploying a stack replica from a shell-less OCI image
+- [x] (6088768) K1.0 isb bug: deploying a stack replica from a shell-less OCI image
   (`gcr.io/distroless/static-debian13:nonroot`) fails with `Broken pipe`
   during replica setup. Find the step, which probably assumes `/bin/sh` in
   the guest, and make it work without a shell. Then drop BusyBox from
@@ -734,6 +734,7 @@ notes, and add one line to the K8s log when you stop.
 - 2026-12-16: K1.3 merged (2b6c8b3): configMap, secret, projected and emptyDir volumes, ServiceAccount tokens (TokenRequest, 80% rotation), env valueFrom and envFrom; `pod_apply` gains `dirs`. Fake-API tests, vet and `scripts/check.sh` pass; live check is in K1.7. Still refused: subPath, hostPath, PVC (K2.1), resourceFieldRef.
 - 2026-12-16: K1.5 merged (824b9c0): interactive exec and attach with TTY and resize, TCP port-forward from isb-vk, and `pod_logs` with follow (SSE), timestamps, previous and since. Go fakes, `scripts/check.sh` (1,200 tests) and a throwaway-org nginx run with real attach and previous-after-restart pass. Log times are when isb read the console, not when the app wrote it.
 - 2026-12-16: K1.2 merged (a30d681): `pod_dns_set` publishes `cluster.local` records into the org DNS; every org bridge answers `cluster.local` locally; pods get the Kubernetes search path and Service env vars. Verified live with two OCI pods in a throwaway org (`web`, `web.demo`, the Service FQDN and a headless pod name). NXDOMAIN is checked by config and unit tests only. The merged tree with K1.3 and K1.5 passes `go test` and `scripts/check.sh`.
+- 2026-12-16: K1.0 merged (6088768): OCI replicas got their file secrets twice, the second time while the process could be reading them (stack/controller.rs); now once. Systemd-only files are no longer written into OCI images. isb-vk waits for its own certificate, so BusyBox is gone, and the signer uses `isb cp`. A non-root distroless CoreDNS ran as stack replica and pod. The original Broken pipe was not reproduced. The merged tree passes `go test` and `scripts/check.sh`.
 
 ## Log
 
