@@ -1,6 +1,7 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
 mod probes;
+mod stages;
 use probes::Workers;
 
 use super::*;
@@ -132,6 +133,10 @@ struct Apply {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spec {
+    #[serde(default)]
+    init_containers: Vec<stages::Init>,
+    #[serde(default)]
+    empty_dirs: Vec<Mount>,
     image: String,
     entrypoint: Option<Vec<String>>,
     command: Option<Vec<String>>,
@@ -395,16 +400,16 @@ fn check_replacement_volumes(client: &Client, desired: &plan::Desired) -> Result
     Ok(())
 }
 
-fn apply(
+fn apply_stage(
     workers: &Workers,
     base: &Client,
-    audit: Option<&AuditLog>,
     org: &OrgId,
     c: &Caller,
     a: Apply,
+    instance: String,
+    extra: Map,
 ) -> Result<Value> {
     let client = crate::org::client(base, org);
-    let instance = instance_name(&a.namespace, &a.name)?;
     if a.uid.is_empty() {
         return Err(Error::invalid("pod uid is required"));
     }
@@ -439,7 +444,6 @@ fn apply(
             .config
             .insert("oci.dns.search".into(), a.spec.dns_search.join(","));
     }
-    let _lock = lock(&client, &instance)?;
     let old = client
         .get_opt(&path(&instance))?
         .as_ref()
@@ -455,6 +459,7 @@ fn apply(
         }
         Some(_) => return Err(Error::AlreadyExists(instance)),
     };
+    desired.config.extend(extra);
     let rev = a.spec.revision();
     let policy = restart_policy(a.spec.restart);
     let files = hash(&serde_json::to_vec(&(&a.spec.dirs, &a.spec.files)).unwrap());
@@ -504,7 +509,7 @@ fn apply(
     }
     let raw = client.get(&path(&instance))?;
     workers.observe(&client, &SandboxInfo::from_api(&raw))?;
-    Ok(json!({"pods": [status(workers, &client, audit, org, &raw)?]}))
+    Ok(raw)
 }
 
 // Incus fills oci.entrypoint from the image at creation, before this hook.
@@ -766,28 +771,6 @@ fn matches(raw: &Value, name: &str, namespace: Option<&str>) -> bool {
     cfg[KIND] == "pod" && namespace.is_none_or(|ns| cfg[NS] == ns && cfg[NAME] == name)
 }
 
-fn delete(workers: &Workers, client: &Client, org: &OrgId, c: &Caller, a: Delete) -> Result<Value> {
-    let instance = target(&a.name, a.namespace.as_deref())?;
-    let grace = a.grace_seconds.unwrap_or(30);
-    let _lock = lock(client, &instance)?;
-    if let Some(raw) = client.get_opt(&path(&instance))? {
-        let i = SandboxInfo::from_api(&raw);
-        if !matches(&raw, &a.name, a.namespace.as_deref()) {
-            return Err(Error::AlreadyExists(instance));
-        }
-        owner(&i.config, org, c)?;
-        if grace > 0 && i.status == "Running" {
-            // Incus stops an OCI init gracefully. Force deletion also handles
-            // an init that ignored the signal until its deadline.
-            let sb = Sandbox::get(client, &instance)?;
-            let _ = sb.stop(false, Duration::from_secs(grace.into()));
-        }
-        Sandbox::remove(client, &instance, true)?;
-    }
-    workers.remove(client, &instance);
-    Ok(json!({"ok": true}))
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Delete {
@@ -904,18 +887,15 @@ fn call(
                         || v.as_object().is_some_and(serde_json::Map::is_empty))
                 });
             }
-            apply(workers, base, audit, &org, c, args(a)?)
+            stages::apply(workers, base, audit, &org, c, args(a)?)
         }
         "pod_dns_set" => dns_set(&client, &org, c, args(a)?),
-        "pod_delete" => delete(workers, &client, &org, c, args(a)?),
+        "pod_delete" => stages::delete(workers, &client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
         "pod_status" => {
             let a: Filter = args(a)?;
-            let pods = find(&client, a.name.as_deref(), a.namespace.as_deref())?
-                .iter()
-                .map(|v| status(workers, &client, audit, &org, v))
-                .collect::<Result<Vec<_>>>()?;
-            Ok(json!({"pods": pods}))
+            let rows = find(&client, a.name.as_deref(), a.namespace.as_deref())?;
+            stages::list(workers, &client, audit, &org, rows)
         }
         _ => Err(Error::invalid("unknown pod tool")),
     }
@@ -931,7 +911,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let argv = json!({"type":"array", "items":string});
     let map = json!({"type":"object", "additionalProperties":string});
     let scalar = json!({"type":["integer","string"]});
-    let spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
+    let mut spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
         "image":string, "prefer_cached":{"type":"boolean"}, "entrypoint":argv, "command":argv, "append_args":{"type":"boolean"}, "env":map, "labels":map, "dns_search":argv,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
@@ -942,6 +922,9 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
         "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
     }});
+    spec["properties"]["empty_dirs"] = spec["properties"]["volumes"].clone();
+    let init = json!({"type":"object","required":["name","spec"],"additionalProperties":false,"properties":{"name":string,"spec":spec}});
+    spec["properties"]["init_containers"] = json!({"type":"array","items":init});
     for (name, description, schema) in [
         (
             "pod_apply",
