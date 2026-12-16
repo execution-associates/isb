@@ -284,6 +284,10 @@ fn persistent_pod_volume() {
     call("pod_apply", request("writer", false)).unwrap();
     let writer = Sandbox::get(&client, "pod-demo-writer").unwrap();
     let created = writer.info().unwrap().created_at;
+    let mut missing = request("writer", false);
+    missing["spec"]["volumes"][0]["name"] = json!("missing");
+    assert!(call("pod_apply", missing).is_err());
+    assert_eq!(created, writer.info().unwrap().created_at);
     assert!(write(&writer));
     call("pod_apply", request("peer", false)).unwrap();
     let peer = Sandbox::get(&client, "pod-demo-peer").unwrap();

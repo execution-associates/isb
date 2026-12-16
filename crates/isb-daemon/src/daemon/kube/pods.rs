@@ -383,6 +383,18 @@ fn uploaded_paths(uploads: &[Upload]) -> Vec<&str> {
         .collect()
 }
 
+// Initial creates already check external disks in plan_desired. Before a
+// replacement, do that lookup in the same org project while the old pod is
+// still intact, so a missing disk cannot take a working pod down.
+fn check_replacement_volumes(client: &Client, desired: &plan::Desired) -> Result<()> {
+    for v in &desired.volumes {
+        if crate::volume::get(client, &v.pool, &v.name)?.is_none() {
+            return Err(Error::NotFound(format!("volume {}", v.name)));
+        }
+    }
+    Ok(())
+}
+
 fn apply(
     workers: &Workers,
     base: &Client,
@@ -472,12 +484,7 @@ fn apply(
         i.config.get(REV) != Some(&rev) || i.config.get(UID) != desired.config.get(UID)
     });
     if replace {
-        // Check the replacement's external disks before tearing down a working pod.
-        for v in &desired.volumes {
-            if crate::volume::get(&client, &v.pool, &v.name)?.is_none() {
-                return Err(Error::NotFound(format!("volume {}", v.name)));
-            }
-        }
+        check_replacement_volumes(&client, &desired)?;
         Sandbox::remove(&client, &instance, true)?;
     }
     if let Some(i) = old.filter(|_| !replace) {
