@@ -1,5 +1,6 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
+mod hostname;
 mod metrics;
 mod probes;
 mod stages;
@@ -150,6 +151,10 @@ struct Spec {
     env: Map,
     #[serde(default)]
     dns_search: Vec<String>,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    subdomain: String,
     working_dir: Option<String>,
     #[serde(default, deserialize_with = "crate::flex::opt_string_or_null")]
     user: Option<String>,
@@ -314,6 +319,19 @@ impl Spec {
             self.restart.unwrap_or(RestartMode::Always),
         );
         // Preserve the revision of pods without persistent mounts.
+        if !self.hostname.is_empty() || !self.subdomain.is_empty() {
+            return hash(
+                &serde_json::to_vec(&(
+                    immutable,
+                    &self.dns_search,
+                    self.append_args,
+                    &self.volumes,
+                    &self.hostname,
+                    &self.subdomain,
+                ))
+                .unwrap(),
+            );
+        }
         if !self.volumes.is_empty() {
             return hash(
                 &serde_json::to_vec(&(
@@ -415,6 +433,7 @@ fn apply_stage(
     if a.uid.is_empty() {
         return Err(Error::invalid("pod uid is required"));
     }
+    let host = hostname::identity(&a.spec, &a.name, &a.namespace)?;
     let mut spec = a.spec.sandbox(&instance)?;
     if sandboxes::project_has_disk_limit(base, org) {
         spec.raw_devices
@@ -501,55 +520,20 @@ fn apply_stage(
         }
         // The pre-start hook installed the supervisor around this exact argv.
         desired.config.remove("oci.entrypoint");
+        if host.is_some() {
+            desired.config.remove("oci.uid");
+        }
         // A completed job stays completed across identical applies.
         let mut plan = sandbox::plan_desired(&client, &desired, Default::default())?;
         plan.actions
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
-        create(&client, desired, uploads, policy, &a.spec)?;
+        create(&client, desired, uploads, policy, &a.spec, host)?;
     }
     let raw = client.get(&path(&instance))?;
     workers.observe(&client, &SandboxInfo::from_api(&raw))?;
     Ok(raw)
-}
-
-// Incus fills oci.entrypoint from the image at creation, before this hook.
-// Preserve its quoting and the OCI uid, cwd and environment, even when the
-// image contains no shell. LXC only logs nonzero exits at INFO and Incus
-// defaults to WARN. The shutdown event carries no wait status.
-#[cfg(target_os = "linux")]
-fn install_init(client: &Client, name: &str, policy: &str, args: &str) -> Result<()> {
-    let raw = client.get(&path(name))?;
-    let config = &raw["config"];
-    let command = config["oci.entrypoint"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| Error::invalid("pod image has no entrypoint or command"))?;
-    let id = |key: &str| {
-        config[key]
-            .as_str()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0)
-    };
-    files::make_parents(client, name, INIT, 0, 0)?;
-    client.push_file(name, INIT, supervise::POD_INIT, 0, 0, 0o555)?;
-    client.push_file(name, RECORD, b"", id("oci.uid"), id("oci.gid"), 0o600)?;
-    client.mutate(
-        "PATCH",
-        &path(name),
-        Some(&json!({"config":{
-            "oci.entrypoint":format!("{INIT} {policy} {command}{args}")
-        }})),
-        "install pod init",
-        client.get_timeouts().other,
-    )?;
-    Ok(())
-}
-
-#[cfg(not(target_os = "linux"))]
-fn install_init(_: &Client, _: &str, _: &str, _: &str) -> Result<()> {
-    Err(Error::invalid("pod supervision requires a Linux daemon"))
 }
 
 // Match only Incus-managed cache entries from the same project. A tag can
@@ -583,6 +567,7 @@ fn create(
     uploads: Vec<Upload>,
     policy: &'static str,
     spec: &Spec,
+    host: Option<String>,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     if spec.prefer_cached {
@@ -597,7 +582,7 @@ fn create(
     desired.before_start = Some(plan::BeforeStart(Arc::new(move |client, name| {
         seen.store(true, Ordering::Release);
         deliver(client, name, &uploads)?;
-        install_init(client, name, policy, &args)
+        hostname::install_init(client, name, policy, &args, host.as_deref())
     })));
     let plan = sandbox::plan_desired(client, &desired, Default::default())?;
     if !plan
@@ -776,6 +761,7 @@ fn matches(raw: &Value, name: &str, namespace: Option<&str>) -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Delete {
+    uid: Option<String>,
     name: String,
     namespace: Option<String>,
     grace_seconds: Option<u32>,
@@ -916,7 +902,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let map = json!({"type":"object", "additionalProperties":string});
     let scalar = json!({"type":["integer","string"]});
     let mut spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
-        "image":string, "prefer_cached":{"type":"boolean"}, "entrypoint":argv, "command":argv, "append_args":{"type":"boolean"}, "env":map, "labels":map, "dns_search":argv,
+        "image":string, "prefer_cached":{"type":"boolean"}, "entrypoint":argv, "command":argv, "append_args":{"type":"boolean"}, "env":map, "labels":map, "dns_search":argv, "hostname":string, "subdomain":string,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
@@ -955,7 +941,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
             "pod_delete",
             "Stop and delete an owned pod by instance or namespace and pod name. A missing pod succeeds.",
             obj(
-                json!({"name":string,"namespace":string,"grace_seconds":{"type":"integer","minimum":0,"default":30}}),
+                json!({"name":string,"namespace":string,"uid":string,"grace_seconds":{"type":"integer","minimum":0,"default":30}}),
                 &["name"],
             ),
         ),
@@ -1111,6 +1097,8 @@ mod tests {
             ("env", json!({"A":"a"})),
             ("user", json!("1000")),
             ("dns_search", json!(["svc.cluster.local"])),
+            ("hostname", json!("web-0")),
+            ("subdomain", json!("web")),
             ("working_dir", json!("/srv")),
         ] {
             let mut changed = base.clone();

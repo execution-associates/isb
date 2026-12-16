@@ -97,7 +97,7 @@ func TestLifecycle(t *testing.T) {
 		lookup, {"pod_status", `{}`, running}, lookup,
 		{"pod_logs", `{"name":"pod-team-web","tail":2,"since":"10s"}`, `{"lines":["one","two"]}`}, lookup,
 		{"instance_exec", `{"name":"pod-team-web","argv":["echo","a b"]}`, `{"exit_code":3,"stdout":"out","stderr":"err","timed_out":false,"truncated":false}`}, lookup,
-		{"pod_delete", `{"name":"pod-team-web","grace_seconds":7}`, `{}`},
+		{"pod_delete", `{"name":"pod-team-web","uid":"abc","grace_seconds":7}`, `{}`},
 		{"pod_status", query, `{"pods":[]}`},
 	}
 	requests := make(chan call, len(steps))

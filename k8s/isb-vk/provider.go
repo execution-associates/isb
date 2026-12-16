@@ -86,7 +86,7 @@ func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 		return nil
 	}
 	p.volumes.active.Delete(key)
-	// Delete and logs have no namespace field. Use the exact instance name
+	// Use the exact instance name
 	// returned for this UID, including any truncation and hash applied by isb.
 	row, err := p.lookup(ctx, pod)
 	if err != nil && !errdefs.IsNotFound(err) {
@@ -100,7 +100,7 @@ func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 		if pod.DeletionGracePeriodSeconds != nil {
 			grace = *pod.DeletionGracePeriodSeconds
 		}
-		if err = p.call(ctx, "pod_delete", map[string]any{"name": row.Instance, "grace_seconds": grace}, nil); err != nil {
+		if err = p.call(ctx, "pod_delete", map[string]any{"name": row.Instance, "uid": pod.UID, "grace_seconds": grace}, nil); err != nil {
 			return err
 		}
 	}

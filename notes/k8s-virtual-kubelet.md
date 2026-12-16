@@ -109,6 +109,7 @@ whole CPUs and decimal bytes respectively.
   - `append_args`: when true, append `command` to the image command Incus supplies. Requires a nonempty `command` and no explicit `entrypoint`. Incus flattens image ENTRYPOINT and CMD, so any default CMD arguments also remain.
   - `env`: a map
   - `dns_search`: optional ordered list of DNS suffixes for the pod resolver
+  - `hostname`, `subdomain`: optional DNS labels. With either set, the guest hostname defaults to the pod name. `/etc/hosts` maps the pod IP to the short hostname and, with a subdomain, `<hostname>.<subdomain>.<namespace>.svc.cluster.local`. The supervisor sets identity before running the command as the configured OCI user.
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
   - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
@@ -129,7 +130,7 @@ whole CPUs and decimal bytes respectively.
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `append_args`, `env`,
-  `user`, `dns_search`, `working_dir`, `volumes`, `restart` or pod UID replaces the
+  `user`, `dns_search`, `hostname`, `subdomain`, `working_dir`, `volumes`, `restart` or pod UID replaces the
   instance (same name, new instance), so emptyDir starts fresh for a new pod.
   A changed `files` rewrites them in place and removes previously projected
   files omitted from the new list.
@@ -141,9 +142,9 @@ addresses. An empty map clears the set. `owner` defaults to the pod caller
 identity. Only org admins may specify another identity. A name held by
 another owner must be released before it can be claimed. Returns `{owner}`.
 
-**`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends
+**`pod_delete`** (member). `{name, namespace?, uid?, grace_seconds?}`. Sends
 SIGTERM, waits up to `grace_seconds` (default 30), then deletes the instance. Deleting a missing pod is
-not an error.
+not an error. With `uid` supplied, a different UID under the same name is left untouched.
 
 **`pod_status`** (viewer). `{name?, namespace?}`. Returns
 `{pods: [{name, namespace, uid, instance, phase, ready, ip, started_at, restarts, exit_code, message}]}`.
@@ -218,7 +219,7 @@ controller never touch `kind=pod`.
 
 - isb-vk writes `<svc>.<ns>.svc.cluster.local` for each Service.
 - It writes `<pod>.<svc>.<ns>.svc.cluster.local` for StatefulSet pods
-  behind headless Services.
+  behind headless Services. EndpointSlice hostnames supply the pod label. A headless Service with `publishNotReadyAddresses` includes endpoints before readiness.
 
 dnsmasq must answer authoritatively for `cluster.local`, so unknown names
 get NXDOMAIN at once. Pods need the search path
@@ -251,7 +252,7 @@ snapshot. Omission deletes a Service, `services: []` deletes all. Returns
 backend is a ready IPv4 EndpointSlice address inside the org instance range,
 with its resolved target port matched by name and protocol per slice. An
 empty backend list closes accepted connections immediately. UDP and SCTP
-are unsupported. Headless Services publish ready addresses directly in DNS.
+are unsupported. Headless Services publish endpoint addresses directly in DNS according to their readiness policy.
 
 **Service env vars.** DNS and links use the ClusterIP and Service port even
 when there are no endpoints. `KUBERNETES_SERVICE_HOST` and

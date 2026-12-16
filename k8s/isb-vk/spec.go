@@ -30,6 +30,8 @@ type spec struct {
 	Init      []initSpec  `json:"init_containers,omitempty"`
 	EmptyDirs []podVolume `json:"empty_dirs,omitempty"`
 	DNSSearch []string    `json:"dns_search,omitempty"`
+	Hostname  string      `json:"hostname,omitempty"`
+	Subdomain string      `json:"subdomain,omitempty"`
 	probes
 	Image        string            `json:"image"`
 	Entrypoint   []string          `json:"entrypoint,omitempty"`
@@ -63,6 +65,7 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 	}
 	c := p.Containers[0]
 	s := spec{Image: imageRef(c.Image), Entrypoint: c.Command, Command: c.Args, WorkingDir: c.WorkingDir, Labels: pod.Labels, Env: services.env(pod), DNSSearch: []string{pod.Namespace + "." + clusterSuffix, clusterSuffix, "cluster.local"}}
+	s.Hostname, s.Subdomain = p.Hostname, p.Subdomain
 	s.AppendArgs = len(c.Command) == 0 && len(c.Args) > 0
 	s.PreferCached = c.ImagePullPolicy == v1.PullIfNotPresent
 	var uid *int64
