@@ -647,7 +647,7 @@ notes, and add one line to the K8s log when you stop.
 
   **Verify:** unit tests, plus an integration test where one pod resolves
   another's Service name.
-- [~] (astra-k1.3) K1.3 Volumes, env and ServiceAccounts (isb-vk `spec.go`, a new
+- [x] (2b6c8b3) K1.3 Volumes, env and ServiceAccounts (isb-vk `spec.go`, a new
   `volumes.go`; isb only if the contract needs it):
   - configMap, secret and projected volumes become `files`, re-applied when
     the source object changes;
@@ -731,6 +731,7 @@ notes, and add one line to the K8s log when you stop.
 - 2026-12-16: K0.2 merged (fd1f127): `scripts/check.sh` passed, and in a throwaway org an nginx pod went Running with an IP, had files rewritten in place, served logs and was deleted twice. Release binary for K0.5 kept at `~/scratch/isb-k8s/isb` (sha256 ad77cb1c…). Stopped pods without an incus exit code report Unknown.
 - 2026-12-16: K0.5 merged (8068381): in the preview VM, node `isb` went Ready; an nginx Deployment scaled 1 to 3, rolled 1.27 to 1.28 with every instance replaced, served `kubectl logs` and `exec` (`nginx/1.28.3`), and left no pod instances after deletion (`examples/k8s/smoke.sh`). Create-to-Running took 18 to 39 s over 6 samples. Fixes: isb-vk reports Pending while a cold `pod_apply` outlasts VK's 1-minute grace, and picks a live instance for logs and exec while old pods terminate. Found: isb failed with `Broken pipe` setting up a replica from the shell-less distroless image, so isb-vk's image carries BusyBox. The API server's kubelet client CN is `system:apiserver`. Lasso restarted three times during the run, cutting Astra off each time. The stacks `k8s` and `vk` stay up in the preview VM.
 - 2026-12-16: phases 1 to 3 broken into tasks; K1.0 to K1.5 handed to Astra agents in parallel.
+- 2026-12-16: K1.3 merged (2b6c8b3): configMap, secret, projected and emptyDir volumes, ServiceAccount tokens (TokenRequest, 80% rotation), env valueFrom and envFrom; `pod_apply` gains `dirs`. Fake-API tests, vet and `scripts/check.sh` pass; live check is in K1.7. Still refused: subPath, hostPath, PVC (K2.1), resourceFieldRef.
 
 ## Log
 
