@@ -262,18 +262,22 @@ pub enum Names {
     Unavailable,
 }
 
-/// `raw.dnsmasq` with the `hostsdir=` line for `line` in it, or `None` when
-/// it already names a hosts directory. Other lines the operator set stay.
-fn with_hostsdir(current: &str, line: &str) -> Option<String> {
-    if current.lines().any(|l| l.trim().starts_with("hostsdir=")) {
-        return None;
+/// Keep operator settings, including a custom hosts directory. Add missing
+/// directives independently so existing bridges get the local zone once.
+fn with_hostsdir(current: &str, lines: &str) -> Option<String> {
+    let mut raw = current.trim_end().to_string();
+    for line in lines.lines() {
+        if current.lines().any(|l| {
+            l.trim() == line || (line.starts_with("hostsdir=") && l.trim().starts_with("hostsdir="))
+        }) {
+            continue;
+        }
+        if !raw.is_empty() {
+            raw.push('\n');
+        }
+        raw.push_str(line);
     }
-    let keep = current.trim_end();
-    Some(if keep.is_empty() {
-        line.to_string()
-    } else {
-        format!("{keep}\n{line}")
-    })
+    (raw != current.trim_end()).then_some(raw)
 }
 
 /// Turn service names on for an existing org whose bridge does not read a
@@ -292,9 +296,6 @@ fn converge_names(
         return Ok(Names::Present);
     };
     let current = net["config"]["raw.dnsmasq"].as_str().unwrap_or_default();
-    if current.lines().any(|l| l.trim().starts_with("hostsdir=")) {
-        return Ok(Names::Present);
-    }
     let Some(dir) = dns_dir else {
         return Ok(Names::Unavailable);
     };
@@ -709,6 +710,12 @@ mod tests {
             Some("log-queries\nhostsdir=/var/lib/isb/dns/default")
         );
         assert_eq!(with_hostsdir("hostsdir=/elsewhere", line), None);
+        let full = crate::discovery::raw_dnsmasq(Path::new("/var/lib/isb/dns/default"));
+        assert_eq!(
+            with_hostsdir(line, &full),
+            Some(format!("{line}\nlocal=/cluster.local/"))
+        );
+        assert_eq!(with_hostsdir(&full, &full), None);
     }
 
     #[test]
