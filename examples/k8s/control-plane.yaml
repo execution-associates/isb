@@ -14,6 +14,8 @@ services:
       - --disable=traefik,servicelb,local-storage,metrics-server,coredns
       # The API server can reach the virtual kubelet directly on the org bridge.
       - --egress-selector-mode=disabled
+      # Resolve admission webhooks to pod endpoints on the org bridge.
+      - --kube-apiserver-arg=enable-aggregator-routing=true
       - --tls-san=k3s.k8s
       - --write-kubeconfig=/var/lib/rancher/k3s/admin.yaml
     volumes:
