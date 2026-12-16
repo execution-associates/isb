@@ -1,5 +1,6 @@
 //! Build with cargo test --test service_vip --no-run in the sandbox. Run
-//! the binary on the host with ISB_INTEGRATION=1, beside ../isb-vip.
+//! the binary on the host with ISB_INTEGRATION=1 and ISB_TEST_VIP_BIN
+//! pointing to the sandbox-built target/debug/isb-vip.
 #[allow(dead_code)]
 mod common;
 use isb::server::{Caller, Registry};
@@ -29,13 +30,8 @@ fn worker(base: &Client, client: &Client, org: &isb::org::OrgId) -> String {
         .label("isb.service", "vip")
         .ready(vec![ReadyCheck::DefaultRoute]);
     let worker = Sandbox::create(client, &spec).unwrap();
-    let bin = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("isb-vip");
+    let bin = std::env::var_os("ISB_TEST_VIP_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_isb-vip").into());
     client
         .push_file(
             "vip-worker",
