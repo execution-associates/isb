@@ -45,6 +45,8 @@ int main(int argc, char **argv) {
 
     unsigned delay = 10;
     for (unsigned restarts = 0;; restarts++) {
+        if (restarts > 0)
+            fprintf(stderr, "\036isb-pod-restart:%u\037\n", restarts);
         pid_t pid = fork();
         if (pid == 0) {
             execvp(argv[2], argv + 2);

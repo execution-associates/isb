@@ -138,7 +138,10 @@ not an error.
 **`pod_logs`** (viewer). `{name, namespace?, tail?, since?}` returns
 `{lines: [..]}` with the main process's stdout and stderr as an array of
 strings. `tail` is an integer and `since` a duration string such as `10s`.
-`follow` is phase 1.
+`follow` is phase 1. Immediately before each retry fork, pod init writes
+one stderr line `\036isb-pod-restart:%u\037\n` (octal control characters,
+decimal restart count starting at 1). This internal delimiter separates
+attempts for `kubectl logs --previous`.
 
 Exec and file copies reuse `instance_exec`, `instance_file_read` and
 `instance_file_write`, which must accept `kind: pod` instances.

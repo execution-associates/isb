@@ -809,6 +809,19 @@ mod tests {
                 if pod["phase"] == phase && pod["restarts"] == restarts {
                     eprintln!("{policy} {pod}");
                     assert_eq!(pod["exit_code"], code);
+                    let client = crate::org::client(&base, &org);
+                    let console = client
+                        .console_log(pod["instance"].as_str().unwrap())
+                        .unwrap();
+                    let text = String::from_utf8_lossy(&console);
+                    let markers = text
+                        .lines()
+                        .filter(|line| line.starts_with("\x1eisb-pod-restart:"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(markers.len(), restarts as usize, "{text:?}");
+                    if restarts == 1 {
+                        assert_eq!(markers, ["\x1eisb-pod-restart:1\x1f"]);
+                    }
                     let reapplied = invoke("pod_apply", request.clone());
                     assert_eq!(reapplied["phase"], phase);
                     assert_eq!(reapplied["restarts"], restarts);
