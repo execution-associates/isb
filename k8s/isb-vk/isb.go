@@ -18,6 +18,10 @@ type client struct{ tools, token string }
 var httpClient = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func (c client) call(ctx context.Context, tool string, args, out any) error {
+	return c.callWithClient(ctx, httpClient, tool, args, out)
+}
+
+func (c client) callWithClient(ctx context.Context, hc *http.Client, tool string, args, out any) error {
 	body, err := json.Marshal(args)
 	if err != nil {
 		return err
@@ -28,7 +32,7 @@ func (c client) call(ctx context.Context, tool string, args, out any) error {
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := httpClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"regexp"
 	"slices"
@@ -99,10 +100,18 @@ func (m *volumeManager) lock(key types.NamespacedName) func() {
 	return func() { _ = m.locks.UnlockKey(key.String()) }
 }
 
+func applyClient(s spec) *http.Client {
+	if len(s.Containers) == 0 {
+		return httpClient
+	}
+	// Allow the daemon its 15-minute nested VM readiness window plus image and file transfer.
+	return &http.Client{Timeout: 18 * time.Minute, CheckRedirect: httpClient.CheckRedirect, Transport: httpClient.Transport}
+}
+
 func (p *provider) applySpec(ctx context.Context, pod *v1.Pod, s spec) error {
 	args := map[string]any{"name": pod.Name, "namespace": pod.Namespace, "uid": pod.UID, "spec": s}
 	var result struct{ Pods []status }
-	err := p.call(ctx, "pod_apply", args, &result)
+	err := p.callWithClient(ctx, applyClient(s), "pod_apply", args, &result)
 	if err == nil {
 		for _, row := range result.Pods {
 			if row.Namespace == pod.Namespace && row.Name == pod.Name && row.UID == pod.UID && row.Instance != "" {

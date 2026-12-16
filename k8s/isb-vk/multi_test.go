@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/virtual-kubelet/virtual-kubelet/node/api"
 	v1 "k8s.io/api/core/v1"
@@ -112,5 +113,12 @@ func TestVMProjectedSubPath(t *testing.T) {
 		if validateVolumes(pod, true) == nil {
 			t.Fatalf("accepted %q", bad)
 		}
+	}
+}
+
+func TestVMApplyDeadline(t *testing.T) {
+	vm := applyClient(spec{Containers: []initSpec{{}, {}}})
+	if vm.Timeout <= 15*time.Minute || vm.CheckRedirect == nil || applyClient(spec{}).Timeout != 2*time.Minute {
+		t.Fatal("VM deadline must cover guest readiness without changing other RPCs or redirect handling")
 	}
 }

@@ -179,6 +179,8 @@ impl Pod {
             layout.add(c, false)?;
         }
         let mut spec = SandboxSpec::new(instance, IMAGE)
+            // Nested KVM can spend several minutes just loading the initrd.
+            .ready_timeout("15m")
             .cpus(layout.cpu.max(1))
             .memory(
                 layout
@@ -309,7 +311,13 @@ impl Pod {
     }
     fn launch(&self, client: &Client, name: &str, auth: &Map) -> Result<()> {
         let sb = Sandbox::get(client, name)?;
-        sb.wait_ready()?;
+        sandbox::wait_ready(
+            client,
+            name,
+            &self.desired.ready,
+            self.desired.ready_timeout,
+            &self.desired.exec,
+        )?;
         files::make_parents(client, name, ROOT, 0, 0)?;
         client.make_dir(name, ROOT, 0, 0, 0o700)?;
         deliver(client, name, &self.uploads)?;
