@@ -380,3 +380,60 @@ pub(super) fn adopt(workers: &Arc<Workers>, base: Client) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn readiness_requires_consecutive_results() {
+        let p: Probe =
+            serde_json::from_value(json!({"tcp_socket":80,"success_threshold":2})).unwrap();
+        assert_eq!(
+            (
+                p.initial_delay_seconds,
+                p.period_seconds,
+                p.timeout_seconds,
+                p.failure_threshold
+            ),
+            (0, 10, 1, 3)
+        );
+        assert!(p.validate(true).is_ok());
+        assert!(p.validate(false).is_err());
+        let mut streak = Streak::default();
+        let results = [
+            true, false, true, true, false, false, true, false, false, false,
+        ]
+        .map(|ok| streak.record(&p, ok));
+        assert_eq!(
+            results,
+            [
+                None,
+                None,
+                None,
+                Some(true),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(false)
+            ]
+        );
+    }
+    #[test]
+    fn reject_invalid_actions_and_thresholds() {
+        for input in [
+            json!({"tcp_socket":0}),
+            json!({"exec":[]}),
+            json!({"exec":["true"],"tcp_socket":80}),
+            json!({"http_get":{"port":80,"path":"/a\r\nHost: bad"}}),
+            json!({"tcp_socket":80,"timeout_seconds":0}),
+            json!({"tcp_socket":80,"failure_threshold":0}),
+            json!({"http_get":{"port":80,"host":"elsewhere"}}),
+        ] {
+            assert!(
+                !serde_json::from_value::<Probe>(input).is_ok_and(|p| p.validate(true).is_ok())
+            );
+        }
+    }
+}

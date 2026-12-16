@@ -58,7 +58,7 @@ fn nginx_pod() {
     };
     assert_eq!(file(), b"one");
     request["spec"]["files"][0]["content_b64"] = json!("dHdv");
-    call("pod_apply", request);
+    call("pod_apply", request.clone());
     assert_eq!(file(), b"two");
     assert_eq!(info.created_at, sb.info().unwrap().created_at);
     let started = Instant::now();
@@ -74,6 +74,7 @@ fn nginx_pod() {
         );
         std::thread::sleep(Duration::from_millis(500));
     }
+    verify_probes(&client, &call, request);
     for args in [
         json!({"name":name, "grace_seconds":5}),
         json!({"name":"web", "namespace":"demo"}),
@@ -83,4 +84,57 @@ fn nginx_pod() {
     }
     assert!(Sandbox::get(&client, name).unwrap_err().is_not_found());
     assert_eq!(call("pod_status", json!({})), json!({"pods":[]}));
+}
+
+fn verify_probes(client: &Client, call: &impl Fn(&str, Value) -> Value, mut request: Value) {
+    let pid = || {
+        client.get("/1.0/instances/pod-demo-web/state").unwrap()["pid"]
+            .as_u64()
+            .unwrap_or(0)
+    };
+    let original = pid();
+    assert_ne!(original, 0);
+    request["spec"]["startup"] = json!({"tcp_socket":80,"period_seconds":1,"failure_threshold":10});
+    request["spec"]["readiness"] = json!({"http_get":{"port":80,"path":"/test.txt"},"success_threshold":2,"failure_threshold":1,"period_seconds":1});
+    request["spec"]["liveness"] =
+        json!({"exec":["/bin/true"],"period_seconds":1,"failure_threshold":2});
+    let applied = call("pod_apply", request.clone());
+    assert_eq!(applied["pods"][0]["ready"], false);
+    let wait_ready = |expected: bool| {
+        let start = Instant::now();
+        loop {
+            let status = call("pod_status", json!({"namespace":"demo","name":"web"}));
+            if status["pods"][0]["ready"] == expected {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "ready={expected}: {status}"
+            );
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    };
+    wait_ready(true);
+    request["spec"]["readiness"]["http_get"]["path"] = json!("/missing");
+    call("pod_apply", request.clone());
+    std::thread::sleep(Duration::from_secs(3));
+    wait_ready(false);
+    assert_eq!(pid(), original);
+    eprintln!("failing readiness kept nginx pid {original}");
+    request["spec"]["liveness"]["exec"] = json!(["/bin/false"]);
+    call("pod_apply", request);
+    // Poll only Incus here. A status read must not drive the probes.
+    let start = Instant::now();
+    loop {
+        let current = pid();
+        if current != 0 && current != original {
+            eprintln!("failing liveness restarted nginx pid {original} -> {current}");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(45),
+            "liveness did not restart nginx"
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
