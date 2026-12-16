@@ -130,10 +130,24 @@ not an error.
 - `started_at` is integer Unix seconds. `restarts` and `exit_code` are integers.
   A terminal pod reports the main process's exit code.
 
-**`pod_logs`** (viewer). `{name, namespace?, tail?, since?}` returns
+**`pod_logs`** (viewer). `{name, namespace?, tail?, since?, timestamps?, previous?, follow?}` returns
 `{lines: [..]}` with the main process's stdout and stderr as an array of
 strings. `tail` is an integer and `since` a duration string such as `10s`.
-`follow` is phase 1.
+`since` also accepts RFC 3339. `timestamps` prefixes each line with the
+RFC 3339 time isb collected its console chunk. `previous` selects the last
+retained run and fails when none is available. Console history is bounded
+and a restart between drains can leave output from two runs inseparable.
+REST `follow:true` returns server-sent events with JSON `data` objects
+containing `lines`, then `done:true` at exit or `error` on failure. Tail
+applies only to the initial read. Previous output is finite.
+
+Interactive exec uses the org terminal websocket with `instance` and one
+`argv` per argument. `pipes=1` requests non-TTY stdin and output, with a
+leading byte 1 for stdout or 2 for stderr on server binary messages and
+`{"type":"eof"}` to close stdin. `attach=1` instead of argv connects to
+the running pod's Incus console (merged output). It requires `instance_exec`.
+Disconnecting detaches without stopping the pod. Both modes accept binary
+input and the usual resize, error and exit controls.
 
 Exec and file copies reuse `instance_exec`, `instance_file_read` and
 `instance_file_write`, which must accept `kind: pod` instances.
