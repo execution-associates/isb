@@ -216,26 +216,39 @@ get NXDOMAIN at once. Pods need the search path
 Incus writes `/etc/resolv.conf` on OCI startup. `oci.dns.search` takes a
 comma-separated list and overrides search domains from DHCP.
 
-**ClusterIP.** Allocate VIPs from a reserved slice of the org bridge's
-subnet, and have isb's load balancer listen on them. Today it listens on
-the host address only. Headless Services (`clusterIP: None`) are plain
-round-robin DNS, which isb already does.
+**ClusterIP.** K3s allocates the actual Service IPs from the upper /26 of
+an opt-in org bridge /24 (gateway .1). Before creating instances the host
+operator sets `ipv4.dhcp.ranges` to .2 through .191 and sets
+`user.isb.vip.owner` to the node's `token:<id>` on the Incus network.
+The marker also excludes .192 through .255 from isb's independent NIC pin
+allocator. Only use a fresh range free of leases and pins. A second VIP
+pool hidden behind DNS would leave direct ClusterIP users and webhooks
+without a route and require extra API certificate SANs.
 
-Interim option: every Service behaves as headless, so DNS returns the
-endpoint IPs. Most charts address Services by name, so this works until
-something connects to `spec.clusterIP` directly.
+A single `k8s` stack service `vip` runs isb's TCP Balancer. Incus supports
+native load balancers on OVN, while these orgs use restricted projects on
+plain bridges. The worker needs only its own container network namespace.
+It adds /32 aliases to eth0 and keeps them even after listener removal so
+unused addresses answer ARP and refuse TCP immediately. The daemon pushes
+routes over Incus exec to a local Unix socket. It needs neither host network
+capabilities nor a proxy device. Routes survive a daemon restart and the
+node replays its snapshot periodically in case the worker is replaced.
 
-**Service env vars.** `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`
-use the ready `default/kubernetes` endpoint and its API port. Unless
-`enableServiceLinks` is false, isb-vk also injects Docker-style links for
-Services in the pod namespace and the API server. Until VIPs are available,
-links use the first ready IP in lexical order and its endpoint port. Services
-without ready addresses have no links. Explicit container env takes precedence.
+**`service_vip_set`** (member). `{services: [{namespace, name, ip, ports:
+[{port, backends: [{ip, port}]}]}]}` replaces the org's complete IPv4 TCP
+snapshot. Omission deletes a Service, `services: []` deletes all. Returns
+`{owner}`. Only the configured owner or an org admin may publish. Each
+backend is a ready IPv4 EndpointSlice address inside the org instance range,
+with its resolved target port matched by name and protocol per slice. An
+empty backend list closes accepted connections immediately. UDP and SCTP
+are unsupported. Headless Services publish ready addresses directly in DNS.
 
-**API server to pods.** Admission and conversion webhooks need the API
-server to reach the webhook's Service. Run kube-apiserver with
-`--enable-aggregator-routing=true`, so it dials endpoints, not the
-ClusterIP. It sits on the same bridge, so pod IPs are reachable.
+**Service env vars.** DNS and links use the ClusterIP and Service port even
+when there are no endpoints. `KUBERNETES_SERVICE_HOST` and
+`KUBERNETES_SERVICE_PORT` always identify `default/kubernetes`, so running
+clients can reconnect after K3s replacement. `enableServiceLinks` controls
+additional links. Explicit container env takes precedence. Admission and
+conversion webhooks use the same reachable Service addresses.
 
 **LoadBalancer Service.** Becomes an isb published host port, the role
 servicelb plays in K3s.
