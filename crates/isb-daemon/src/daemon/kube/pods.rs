@@ -1,5 +1,6 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
+mod acl;
 pub mod exposure;
 mod hostname;
 mod metrics;
@@ -682,7 +683,12 @@ fn status(
     let state;
     if running {
         state = client.get(&format!("{}/state", path(&i.name)))?;
-        ip = crate::metrics::first_ip(&state);
+        // PodIP also identifies NetworkPolicy peers. Never publish a guest-selected alias.
+        ip = i
+            .devices
+            .get("eth0")
+            .and_then(|nic| nic.get("ipv4.address"))
+            .cloned();
         started = state["started_at"].as_str().or(started);
         if let Some(ok) = workers.ready(client, &i, state["pid"].as_u64().unwrap_or(0)) {
             ready = ok;
@@ -868,6 +874,7 @@ fn call(
             stages::apply(workers, base, audit, &org, c, args(a)?)
         }
         "service_vip_set" => vip::set(base, &client, &org, c, args(a)?),
+        "pod_acl_set" => acl::set(base, &client, &org, &identity(c), args(a)?),
         "pod_dns_set" => dns_set(&client, &org, c, args(a)?),
         "pod_delete" => stages::delete(workers, &client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
@@ -906,6 +913,11 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let init = json!({"type":"object","required":["name","spec"],"additionalProperties":false,"properties":{"name":string,"spec":spec}});
     spec["properties"]["init_containers"] = json!({"type":"array","items":init});
     for (name, description, schema) in [
+        (
+            "pod_acl_set",
+            "Replace the caller’s pod NIC policies. Omitted pods become open.",
+            acl::schema(),
+        ),
         (
             "pod_apply",
             "Create or reconcile a Kubernetes pod. Only its owner or an org admin may update it.",

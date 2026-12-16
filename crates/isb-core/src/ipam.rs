@@ -573,6 +573,11 @@ pub fn pin_for_create(client: &Client, mut body: Value) -> Result<(Value, Option
         ip,
     };
     nic["ipv4.address"] = json!(ip.to_string());
+    // Pod peers are identified by their pinned IPv4 addresses, including
+    // senders that no NetworkPolicy selects. Keep them from spoofing a peer.
+    if body["config"]["user.isb.kind"] == "pod" {
+        nic["security.ipv4_filtering"] = json!("true");
+    }
     body["devices"]["eth0"] = nic;
     body["config"][pin_key("eth0")] = json!(ip.to_string());
     Ok((body, Some(pin)))
