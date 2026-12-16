@@ -37,6 +37,8 @@ type spec struct {
 	Memory     string            `json:"mem_limit,omitempty"`
 	Restart    string            `json:"restart"`
 	Labels     map[string]string `json:"labels,omitempty"`
+	Files      []podFile         `json:"files,omitempty"`
+	Dirs       []podDir          `json:"dirs,omitempty"`
 }
 
 func translate(pod *v1.Pod) (spec, error) {
@@ -49,16 +51,10 @@ func translate(pod *v1.Pod) (spec, error) {
 	case p.HostNetwork || p.HostPID || p.HostIPC:
 		return spec{}, errors.New("isb does not support hostNetwork, hostPID or hostIPC")
 	}
-	for _, vol := range p.Volumes {
-		// Kubernetes injects this projection into ordinary pods. Token projection is phase 1.
-		if vol.Projected == nil || !strings.HasPrefix(vol.Name, "kube-api-access-") {
-			return spec{}, fmt.Errorf("isb does not support volume %q (including hostPath)", vol.Name)
-		}
+	if err := validateVolumes(pod); err != nil {
+		return spec{}, err
 	}
 	c := p.Containers[0]
-	if len(c.EnvFrom) > 0 {
-		return spec{}, errors.New("isb does not support envFrom")
-	}
 	if c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil {
 		return spec{}, errors.New("isb does not support Kubernetes probes")
 	}
@@ -78,9 +74,12 @@ func translate(pod *v1.Pod) (spec, error) {
 	if uid != nil {
 		s.User = strconv.FormatInt(*uid, 10)
 	}
+	if err := validateEnv(pod); err != nil {
+		return spec{}, err
+	}
 	for _, e := range c.Env {
 		if e.ValueFrom != nil {
-			return spec{}, fmt.Errorf("isb does not support valueFrom for %s", e.Name)
+			continue
 		}
 		s.Env[e.Name] = e.Value
 	}
@@ -102,4 +101,20 @@ func translate(pod *v1.Pod) (spec, error) {
 		return spec{}, fmt.Errorf("unsupported restartPolicy %q", p.RestartPolicy)
 	}
 	return s, nil
+}
+
+func validateEnv(pod *v1.Pod) error {
+	for _, e := range pod.Spec.Containers[0].Env {
+		r := e.ValueFrom
+		if r == nil || r.SecretKeyRef != nil || r.ConfigMapKeyRef != nil {
+			continue
+		}
+		if r.FieldRef == nil {
+			return errors.New("unsupported valueFrom source")
+		}
+		if _, err := field(pod, r.FieldRef.FieldPath); err != nil {
+			return err
+		}
+	}
+	return nil
 }

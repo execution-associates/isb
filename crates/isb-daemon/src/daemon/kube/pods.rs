@@ -16,6 +16,7 @@ const NS: &str = "user.isb.k8s.namespace";
 const UID: &str = "user.isb.k8s.uid";
 const OWNER: &str = "user.isb.pod.owner";
 const REV: &str = "user.isb.pod.revision";
+const PATHS: &str = "user.isb.pod.paths";
 const FILES: &str = "user.isb.pod.files";
 const CHECK: &str = "user.isb.pod.healthcheck";
 
@@ -141,6 +142,8 @@ struct Spec {
     healthcheck: Option<Healthcheck>,
     #[serde(default)]
     files: Vec<File>,
+    #[serde(default)]
+    dirs: Vec<Directory>,
     restart: Option<RestartMode>,
     #[serde(default)]
     labels: Map,
@@ -154,13 +157,20 @@ struct File {
     content_b64: String,
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Directory {
+    path: String,
+    mode: Value,
+}
+
 struct Upload {
     path: String,
     mode: u32,
-    data: Vec<u8>,
+    data: Option<Vec<u8>>,
 }
 
-impl File {
+impl Directory {
     fn decode(&self) -> Result<Upload> {
         let path = files::clean_path(&self.path)?;
         if let Some(why) = files::refuse_path(&path, false, &[]) {
@@ -170,16 +180,69 @@ impl File {
             Some(m) if m <= 0o7777 => m as u32,
             _ => files::parse_mode(&self.mode)?,
         };
-        let data = crate::rpc::b64_decode(&self.content_b64)
-            .map_err(|e| Error::invalid(format!("decode {path}: {e}")))?;
-        Ok(Upload { path, mode, data })
+        Ok(Upload {
+            path,
+            mode,
+            data: None,
+        })
     }
+}
+
+impl File {
+    fn decode(&self) -> Result<Upload> {
+        let mut upload = Directory {
+            path: self.path.clone(),
+            mode: self.mode.clone(),
+        }
+        .decode()?;
+        upload.data = Some(
+            crate::rpc::b64_decode(&self.content_b64)
+                .map_err(|_| Error::invalid(format!("invalid base64 for {}", upload.path)))?,
+        );
+        Ok(upload)
+    }
+}
+
+// Remember only paths, so removing a projected key also removes the old
+// file after a daemon restart. Never enumerate or clear the mount directory.
+fn prune_files(
+    client: &Client,
+    instance: &str,
+    previous: Option<&String>,
+    keep: &[&str],
+) -> Result<()> {
+    let Some(previous) = previous else {
+        return Ok(());
+    };
+    let paths: Vec<String> =
+        serde_json::from_str(previous).map_err(|_| Error::invalid("invalid pod file list"))?;
+    for old in paths {
+        let file = files::clean_path(&old)?;
+        if keep.contains(&file.as_str()) || files::refuse_path(&file, false, &[]).is_some() {
+            continue;
+        }
+        let url = format!("{}/files?path={}", path(instance), encode_segment(&file));
+        if let Err(e) = client.mutate(
+            "DELETE",
+            &url,
+            None,
+            "remove projected file",
+            std::time::Duration::from_secs(30),
+        ) && !e.is_not_found()
+        {
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 fn deliver(client: &Client, instance: &str, uploads: &[Upload]) -> Result<()> {
     for f in uploads {
         files::make_parents(client, instance, &f.path, 0, 0)?;
-        client.push_file(instance, &f.path, &f.data, 0, 0, f.mode)?;
+        match &f.data {
+            Some(data) => client.push_file(instance, &f.path, data, 0, 0, f.mode)?,
+            None => client.make_dir(instance, &f.path, 0, 0, f.mode)?,
+        }
     }
     Ok(())
 }
@@ -241,9 +304,10 @@ fn apply(
     }
     let uploads = a
         .spec
-        .files
+        .dirs
         .iter()
-        .map(File::decode)
+        .map(Directory::decode)
+        .chain(a.spec.files.iter().map(File::decode))
         .collect::<Result<Vec<_>>>()?;
     let mut desired = sandbox::resolve(&client, &spec, &Default::default(), Path::new("/"))?;
     if !desired.image.is_oci() {
@@ -266,8 +330,14 @@ fn apply(
         Some(_) => return Err(Error::AlreadyExists(instance)),
     };
     let rev = a.spec.revision();
-    let files = hash(&serde_json::to_vec(&a.spec.files).unwrap());
+    let files = hash(&serde_json::to_vec(&(&a.spec.dirs, &a.spec.files)).unwrap());
+    let paths: Vec<_> = uploads
+        .iter()
+        .filter(|u| u.data.is_some())
+        .map(|u| u.path.as_str())
+        .collect();
     desired.config.extend([
+        (PATHS.into(), serde_json::to_string(&paths).unwrap()),
         (KIND.into(), "pod".into()),
         (NAME.into(), a.name),
         (NS.into(), a.namespace),
@@ -285,14 +355,15 @@ fn apply(
         .config
         .entry("boot.autorestart".into())
         .or_insert_with(|| "false".into());
-    let replace = old
-        .as_ref()
-        .is_some_and(|i| i.config.get(REV) != Some(&rev));
+    let replace = old.as_ref().is_some_and(|i| {
+        i.config.get(REV) != Some(&rev) || i.config.get(UID) != desired.config.get(UID)
+    });
     if replace {
         Sandbox::remove(&client, &instance, true)?;
     }
     if let Some(i) = old.filter(|_| !replace) {
         if i.config.get(FILES) != Some(&files) {
+            prune_files(&client, &instance, i.config.get(PATHS), &paths)?;
             deliver(&client, &instance, &uploads)?;
         }
         // A completed job stays completed across identical applies.
@@ -545,6 +616,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
         "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
+        "dirs":{"type":"array", "items":{"type":"object", "required":["path","mode"], "properties":{"path":string,"mode":scalar}}},
         "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
     }});
@@ -646,6 +718,18 @@ mod tests {
             assert_ne!(revision(base.clone()), revision(changed), "{key}");
         }
         let mut updated = base.clone();
+        updated["dirs"] = json!([{"path":"/scratch","mode":511}]);
+        let dir = args::<Spec>(updated.clone()).unwrap().dirs[0]
+            .decode()
+            .unwrap();
+        assert_eq!(dir.mode, 0o777);
+        assert!(dir.data.is_none());
+        assert!(
+            args::<Directory>(json!({"path":"/proc/x","mode":511}))
+                .unwrap()
+                .decode()
+                .is_err()
+        );
         updated["files"] = json!([{"path":"/tmp/test","mode":420,"content_b64":"eA=="}]);
         updated["labels"] = json!({"app":"web"});
         updated["cpus"] = json!("2");

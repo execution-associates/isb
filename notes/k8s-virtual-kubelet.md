@@ -108,12 +108,14 @@ whole CPUs and decimal bytes respectively.
   - `env`: a map
   - `working_dir`, `user`, `cpus`, `mem_limit`
   - `healthcheck`: isb's compose shape
+  - `dirs`: optional `[{path, mode}]`, created with parents before files and start. Existing directories retain their contents and permissions.
   - `files`: `[{path, mode, content_b64}]`, written before start
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
   `user` or `working_dir` replaces the instance (same name, new
-  instance). A changed `files` rewrites them in place.
+  instance). A new pod UID also replaces the instance so emptyDir starts fresh.
+  A changed `files` rewrites them in place and removes previously projected files omitted from the new list.
 - Response: `pod_status` for this pod.
 
 **`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends

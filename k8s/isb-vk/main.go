@@ -63,12 +63,16 @@ func run(ctx context.Context) error {
 		configureNode(cfg.Node, *ip, capacity)
 		return p, nil, nil
 	}, func(cfg *nodeutil.NodeConfig) error {
+		p.volumes.accounts = cfg.Client.CoreV1()
 		cfg.SkipDownwardAPIResolution = true
 		cfg.Handler = mux
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
 		return nil
-	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error { p.events = cfg.EventRecorder; return nil }),
+	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error {
+		p.events = cfg.EventRecorder
+		return p.watchVolumes(ctx, cfg)
+	}),
 		nodeutil.AttachProviderRoutes(mux), nodeutil.WithTLSConfig(nodeutil.WithKeyPairFromPath(*cert, *key), nodeutil.WithCAFromPath(*ca), func(cfg *tls.Config) error {
 			cfg.VerifyConnection = func(state tls.ConnectionState) error {
 				if len(state.VerifiedChains) == 0 || state.PeerCertificates[0].Subject.CommonName != *cn {
