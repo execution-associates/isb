@@ -600,10 +600,10 @@ fn pod_vm() {
     let start = Instant::now();
     let request = json!({"name":"pair","namespace":"demo","uid":"pair-test","spec":{
     "restart":"on-failure","dns_search":["demo.svc.cluster.local","svc.cluster.local","cluster.local"],
-    "init_containers":[{"name":"seed","spec":{"image":"docker:busybox:1.37","entrypoint":["sh","-c","echo from-init > /out/index.html"],"empty_dirs":[{"name":"share","path":"/out"}]}}],
+    "init_containers":[{"name":"seed","spec":{"image":"oci:public.ecr.aws/docker/library/busybox:1.37","entrypoint":["sh","-c","echo from-init > /out/index.html"],"empty_dirs":[{"name":"share","path":"/out"}]}}],
     "containers":[
-      {"name":"web","spec":{"image":"docker:busybox:1.37","prefer_cached":true,"entrypoint":["sh","-c","echo web-start; exec httpd -f -p 8080 -h /www"],"ports":[8080],"empty_dirs":[{"name":"share","path":"/www"}],"readiness":{"http_get":{"port":8080},"period_seconds":2}}},
-      {"name":"fetch","spec":{"image":"docker:busybox:1.37","prefer_cached":true,"entrypoint":["sh","-c","until wget -qO /work/download http://127.0.0.1:8080; do sleep 1; done; if [ ! -f /work/once ]; then touch /work/once; echo retry; exit 7; fi; echo fetch-ok; sleep 600"],"empty_dirs":[{"name":"share","path":"/work"}],"dirs":[{"path":"/settings","mode":493}],"files":[{"path":"/settings/key","mode":420,"content_b64":"b25l"}],"readiness":{"exec":["test","-s","/work/download"],"period_seconds":2}}}
+      {"name":"web","spec":{"image":"oci:public.ecr.aws/docker/library/busybox:1.37","prefer_cached":true,"entrypoint":["sh","-c","echo web-start; exec httpd -f -p 8080 -h /www"],"ports":[8080],"empty_dirs":[{"name":"share","path":"/www"}],"readiness":{"http_get":{"port":8080},"period_seconds":2}}},
+      {"name":"fetch","spec":{"image":"oci:public.ecr.aws/docker/library/busybox:1.37","prefer_cached":true,"entrypoint":["sh","-c","until wget -qO /work/download http://127.0.0.1:8080; do sleep 1; done; if [ ! -f /work/once ]; then touch /work/once; echo retry; exit 7; fi; echo fetch-ok; sleep 600"],"empty_dirs":[{"name":"share","path":"/work"}],"dirs":[{"path":"/settings","mode":493}],"files":[{"path":"/settings/key","mode":420,"content_b64":"b25l"}],"readiness":{"exec":["test","-s","/work/download"],"period_seconds":2}}}
     ]}});
     call("pod_apply", request.clone());
     let mut reported = false;
@@ -640,7 +640,7 @@ fn pod_vm() {
     ] {
         let result = call(
             "pod_logs",
-            json!({"name":name,"container":container,"previous":previous}),
+            json!({"name":name,"container":container,"previous":previous,"tail":1}),
         );
         assert_eq!(result["lines"], json!([line]));
     }

@@ -311,7 +311,7 @@ optional `sidecar:true` on the item. Top-level restart applies independently
 to each app. Ordinary init runs in order in the VM, retrying failures unless
 restart is `no`. A sidecar starts at its init position, runs alongside apps
 with `always`, and stops when apps finish. A sidecar's startup probe gates
-readiness. Top-level `registry_auth` maps registry names to base64 Docker
+the next init or app stage and readiness. Top-level `registry_auth` maps registry names to base64 Docker
 auth strings from imagePullSecrets. It is delivered in a root-only guest
 file for Podman pulls and excluded from instance metadata and logs.
 
@@ -328,14 +328,20 @@ sidecars are ready. `pod_logs` takes `container` for a VM. Exec and attach
 use the VM terminal or instance exec with `podman exec` or `podman attach`
 and the selected name. Metrics cover the whole VM including guest overhead.
 
+Cold-start reference on Titan with one vCPU, 1 GiB, a local Debian cloud
+image, a fresh Podman install and BusyBox 1.37 from public ECR: 120.75 s
+from apply to Running, 127.46 s to Ready including one intentional client
+restart. This includes ordered init, image pulls and probe polling. Run the
+`pod_vm` integration test in `tests/pods.rs` to measure another host.
+
 ## Other risks
 
 - **Pod start latency.** An incus OCI create is about 5 s on a busy host
   with the image cached, against about 1 s for containerd. Rollouts and Jobs
   feel slower; probes and controllers tolerate it.
 - **Image pulls.** isb resolves `docker:` / `ghcr:` / `oci:` references.
-  Kubernetes image references, `imagePullSecrets` and `imagePullPolicy` need
-  a translation. Verify private-registry credentials are supported.
+  The VM path passes `imagePullSecrets` to Podman. Verify private pulls
+  against the intended registry before deploying private charts.
 - **Two owners.** isb stacks and Kubernetes share the org's quota and
   bridge. isb's controller and reaper must leave `kind: pod` alone, and
   isb-vk must leave everything else alone.
@@ -357,7 +363,7 @@ pass their own smoke checks:
 - podinfo
 - cert-manager
 - CloudNativePG, with a cluster
-- a Prometheus stack: expected to fail until phase 3, because of sidecars
+- a Prometheus stack with sidecars on the pod VM path in phase 3
 
 ## Open questions
 

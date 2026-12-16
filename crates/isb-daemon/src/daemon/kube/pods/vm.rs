@@ -441,8 +441,16 @@ pub(super) fn status(
     let error = !failure.is_empty();
     let message = if error {
         let data: Value = serde_json::from_slice(&failure).unwrap_or_default();
+        let reason = match data["category"].as_u64() {
+            Some(1) => "registry rate limit",
+            Some(2) => "access denied",
+            Some(3) => "network failure",
+            Some(4) => "certificate failure",
+            Some(5) => "image not found or invalid",
+            _ => "setup or supervisor failed",
+        };
         format!(
-            "pod VM setup or supervisor failed at guest line {} (exit {})",
+            "pod VM {reason} at guest line {} (exit {})",
             data["line"].as_u64().unwrap_or(0),
             data["code"].as_i64().unwrap_or(-1)
         )

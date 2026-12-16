@@ -22,9 +22,20 @@ def publish(name, **fields):
 def podman(*args):
     # Neither a credential nor the registry's error response goes to the journal.
     result = subprocess.run(['podman', *args], stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL)
+                            stderr=subprocess.PIPE)
     if result.returncode:
-        raise subprocess.CalledProcessError(result.returncode, args[0])
+        error = subprocess.CalledProcessError(result.returncode, args[0])
+        # Emit only fixed diagnostic categories, never user data or stderr.
+        categories = {
+            1: ('too many requests', 'toomanyrequests', 'rate limit'),
+            2: ('unauthorized', 'forbidden', 'denied'),
+            3: ('timeout', 'no such host', 'connection refused', 'unreachable'),
+            4: ('x509', 'certificate'),
+            5: ('manifest unknown', 'invalid reference'),
+        }
+        error.category = next((code for code, phrases in categories.items()
+                               if any(p.encode() in result.stderr.lower() for p in phrases)), 0)
+        raise error
     return result.stdout.strip()
 
 
@@ -74,8 +85,9 @@ def setup():
         if spec['entrypoint']:
             args.extend(['--entrypoint', json.dumps(spec['entrypoint'])])
         image = spec['image']
-        podman('pull', '--authfile', str(AUTH), '--policy',
-               'missing' if spec['prefer_cached'] else 'always', 'docker://' + image)
+        if not spec['prefer_cached'] or subprocess.run(
+                ['podman', 'image', 'exists', image], stderr=subprocess.DEVNULL).returncode:
+            podman('pull', '--authfile', str(AUTH), image)
         podman(*args, image, *(spec['command'] or []))
 
 
@@ -157,5 +169,6 @@ except Exception as error:
     trace = error.__traceback__
     while trace.tb_next and trace.tb_next.tb_frame.f_code.co_name != 'podman':
         trace = trace.tb_next
-    publish('_failure', line=trace.tb_lineno, code=getattr(error, 'returncode', -1))
+    publish('_failure', line=trace.tb_lineno, code=getattr(error, 'returncode', -1),
+            category=getattr(error, 'category', 0))
     raise SystemExit(1) from None
