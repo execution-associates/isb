@@ -673,11 +673,11 @@ notes, and add one line to the K8s log when you stop.
   dials the pod IP from isb-vk. `logs --follow`, `--previous` and
   `--timestamps` work, with isb support where needed.
   **Verify:** unit tests with fakes.
-- [~] (astra-k1.7) K1.6 Start latency. Profile create-to-Running, which was 18 to 39 s
+- [x] (7b824bd) K1.6 Start latency. Profile create-to-Running, which was 18 to 39 s
   in K0.5. Cut what is isb's or isb-vk's own: polling, serial steps, image
   resolution. **Verify:** before and after numbers in the log, from the
   preview VM during K1.7.
-- [~] (astra-k1.7) K1.7 Phase 1 acceptance in the preview VM. Install the merged isb and
+- [x] (5fefc16) K1.7 Phase 1 acceptance in the preview VM. Install the merged isb and
   isb-vk, then run `examples/k8s/smoke.sh`. These install unchanged with
   `helm install` and pass their checks:
   - podinfo (frontend and backend talking over a Service, with probes)
@@ -737,6 +737,8 @@ notes, and add one line to the K8s log when you stop.
 - 2026-12-16: K1.0 merged (6088768): OCI replicas got their file secrets twice, the second time while the process could be reading them (stack/controller.rs); now once. Systemd-only files are no longer written into OCI images. isb-vk waits for its own certificate, so BusyBox is gone, and the signer uses `isb cp`. A non-root distroless CoreDNS ran as stack replica and pod. The original Broken pipe was not reproduced. The merged tree passes `go test` and `scripts/check.sh`.
 - 2026-12-16: K1.4 merged (de937cb): `pod_apply` takes independent `startup`, `readiness` and `liveness` probes (exec, http_get, tcp_socket), run by the daemon against the pod IP so shell-less images work. Only startup and liveness failures restart; readiness drives Ready. Limits win over requests. An nginx pod kept its PID on readiness failure and restarted on liveness failure. The merged tree passes `go test` and `scripts/check.sh` (the merge needed `gofmt` and a test call updated to the services receiver).
 - 2026-12-16: K1.1 merged (1402af3, merge 11b5910): incus keeps no OCI exit code, so a small static C supervisor (`crates/isb-core/pod-init.c`, built by `build.rs`, Linux only) runs the pod command, applies Never/OnFailure/Always with backoff, records exit code and restarts in the guest at `/etc/isb/pod-status`, and writes the restart marker K1.5 reads. Host integration: Never 0 and 3, OnFailure 3 then 0, Always 0 then Running. The record lives in the guest, so the pod can alter its own; a hard kill of the instance can leave no final record. Linux builds now need a C compiler with a static libc (the CI runners have it).
+- 2026-12-16: K1.7 passed in the preview (4bcd6a8, 7d018eb, 5fefc16): `smoke.sh`, unchanged podinfo 7.0.0 frontend to backend over a Service (HTTP 202, stock probes), unchanged cert-manager v1.21.3 with a self-signed ClusterIssuer and a Ready Certificate. Fixes: `$(VAR)` expansion in command and args; args-only pods keep the image entrypoint (`append_args`; incus flattens ENTRYPOINT and CMD, so the image's default CMD args can survive an args override); K3s `enable-aggregator-routing` so the API server calls webhooks at their endpoint instead of the unserved ClusterIP. Open: replacing K3s changes the API endpoint IP and strands running clients until their pods are recreated (a stable API address comes with K2.5); K3s's bundled `helm-install-gateway-api-crd` job crash-loops, cause unverified.
+- 2026-12-16: K1.6 merged (7c208b1, f74b032, 7b824bd): ten sequential cached nginx:1.28 starts, median 16.5 to 13 s, max 19 to 19 s. The gain is status delivery (apply-done to Running 2862 to 25 ms median) from pushing `pod_apply`'s status to VK at once. `IfNotPresent` reuses an exact project OCI cache hit but did not measurably cut apply time; incus create (~4.3 s) and start (~5.9 s) dominate. Agent's `scripts/check.sh` (1,210 tests) and `go test` pass; merged fast-forward.
 
 ## Log
 
