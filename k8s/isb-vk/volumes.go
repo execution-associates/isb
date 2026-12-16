@@ -174,6 +174,7 @@ type token struct {
 	refresh time.Time
 }
 type projection struct {
+	vm bool
 	sources
 	pod    *v1.Pod
 	tokens map[tokenKey]token
@@ -258,6 +259,9 @@ func validateVolumes(p *v1.Pod) error {
 }
 
 func (v *projection) render(ctx context.Context, s *spec) error {
+	if len(s.Containers) > 0 {
+		return v.renderMulti(ctx, s)
+	}
 	v.files = map[string]podFile{}
 	s.Files = nil
 	s.EmptyDirs = nil
@@ -282,7 +286,7 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 			}
 			dir := podDir{path.Clean(m.MountPath), 0755}
 			if vol.EmptyDir != nil {
-				if sharedEmptyDir(v.pod, vol.Name) {
+				if v.vm || sharedEmptyDir(v.pod, vol.Name) {
 					s.EmptyDirs = append(s.EmptyDirs, podVolume{vol.Name, dir.Path, m.ReadOnly})
 					continue
 				}

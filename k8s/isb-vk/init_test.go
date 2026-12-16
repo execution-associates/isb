@@ -36,8 +36,8 @@ func TestInitTranslation(t *testing.T) {
 	}
 	checkFile(t, init, "/in/key", "value", 0644)
 	pod.Spec.InitContainers[0].RestartPolicy = new(v1.ContainerRestartPolicyAlways)
-	if _, err := p.services.translate(pod); err == nil {
-		t.Fatal("accepted a restartable sidecar")
+	if vm, err := p.services.translate(pod); err != nil || !vm.Init[0].Sidecar || len(vm.Containers) != 1 {
+		t.Fatal("restartable sidecar needs a pod VM")
 	}
 }
 

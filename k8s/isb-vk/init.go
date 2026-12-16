@@ -10,8 +10,9 @@ import (
 )
 
 type initSpec struct {
-	Name string `json:"name"`
-	Spec spec   `json:"spec"`
+	Sidecar bool   `json:"sidecar,omitempty"`
+	Name    string `json:"name"`
+	Spec    spec   `json:"spec"`
 }
 
 // Use the same translation, env resolution and projection code for each
@@ -37,7 +38,7 @@ func (services *services) withInit(pod *v1.Pod, s spec) (spec, error) {
 		if stage.Restart == "always" {
 			stage.Restart = "on-failure"
 		}
-		s.Init = append(s.Init, initSpec{c.Name, stage})
+		s.Init = append(s.Init, initSpec{Name: c.Name, Spec: stage})
 	}
 	return s, nil
 }
@@ -108,7 +109,13 @@ func (r status) withInitStatus(pod *v1.Pod) v1.PodStatus {
 }
 
 func (r status) containerInstance(pod *v1.Pod, name string) (string, error) {
-	if !r.Initializing && len(pod.Spec.Containers) == 1 && name == pod.Spec.Containers[0].Name {
+	if podVM(pod) {
+		for _, row := range r.Containers {
+			if row.Name == name {
+				return r.Instance, nil
+			}
+		}
+	} else if !r.Initializing && len(pod.Spec.Containers) == 1 && name == pod.Spec.Containers[0].Name {
 		return r.Instance, nil
 	}
 	for _, row := range r.Init {

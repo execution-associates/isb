@@ -15,24 +15,28 @@ import (
 	"k8s.io/client-go/util/exec"
 )
 
-func (p *provider) instance(ctx context.Context, ns, name, container string) (string, error) {
+func (p *provider) instance(ctx context.Context, ns, name, container string) (string, bool, error) {
 	pod, err := p.GetPod(ctx, ns, name)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	row, err := p.lookup(ctx, pod)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return row.containerInstance(pod, container)
+	instance, err := row.containerInstance(pod, container)
+	return instance, podVM(pod), err
 }
 
 func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container string, o api.ContainerLogOpts) (io.ReadCloser, error) {
-	instance, err := p.instance(ctx, ns, name, container)
+	instance, vm, err := p.instance(ctx, ns, name, container)
 	if err != nil {
 		return nil, err
 	}
 	args := map[string]any{"name": instance}
+	if vm {
+		args["container"] = container
+	}
 	if o.Tail > 0 || ctx.Value(zeroTailKey{}) == true {
 		args["tail"] = o.Tail
 	}
@@ -76,9 +80,12 @@ func (p *provider) RunInContainer(ctx context.Context, ns, name, container strin
 	if a.TTY() || a.Stdin() != nil {
 		return p.terminal(ctx, ns, name, container, cmd, a)
 	}
-	instance, err := p.instance(ctx, ns, name, container)
+	instance, vm, err := p.instance(ctx, ns, name, container)
 	if err != nil {
 		return err
+	}
+	if vm {
+		cmd = vmCommand(container, cmd, false, false)
 	}
 	var out struct {
 		Stdout, Stderr string
