@@ -52,8 +52,7 @@ includes scheduling, image pulls and the provider's polling delay.
 
 `isb-vk.yaml` runs isb-vk (`k8s/isb-vk/`) as stack `vk` in the same org.
 Build its image from `k8s/isb-vk/Dockerfile` into the org's registry as
-`isb-vk:pending` first. The image carries BusyBox only so the node can wait
-for its certificate.
+`isb-vk:pending` first. The node reads its IP from the signed certificate.
 
 The stack reads four org secrets, all external:
 
