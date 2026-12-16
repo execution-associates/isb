@@ -92,10 +92,11 @@ func configureNode(n *v1.Node, ip string, capacity v1.ResourceList) {
 	n.Status.DaemonEndpoints.KubeletEndpoint.Port = 10250
 	n.Status.Capacity = capacity
 	n.Status.Allocatable = capacity.DeepCopy()
-	for i := range n.Status.Conditions {
-		c := &n.Status.Conditions[i]
-		c.Status = v1.ConditionFalse
-		c.LastHeartbeatTime = metav1.Now()
-		c.LastTransitionTime = c.LastHeartbeatTime
+	// Ready must be True or the scheduler taints the node not-ready and places
+	// nothing on it; the pressure conditions are False.
+	now := metav1.Now()
+	n.Status.Conditions = []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue, Reason: "KubeletReady", LastHeartbeatTime: now, LastTransitionTime: now}}
+	for _, t := range []v1.NodeConditionType{v1.NodeMemoryPressure, v1.NodeDiskPressure, v1.NodePIDPressure, v1.NodeNetworkUnavailable} {
+		n.Status.Conditions = append(n.Status.Conditions, v1.NodeCondition{Type: t, Status: v1.ConditionFalse, LastHeartbeatTime: now, LastTransitionTime: now})
 	}
 }
