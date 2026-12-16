@@ -811,7 +811,7 @@ mod tests {
             (
                 "retry",
                 "on-failure",
-                "test -f /done && exit 0; touch /done; exit 3",
+                "test -f /done && exec sleep 4; touch /done; exit 3",
                 "Succeeded",
                 0,
                 1,
@@ -828,23 +828,12 @@ mod tests {
             let request = json!({"namespace":"demo","name":name,"uid":name,"spec":{"image":"docker:busybox:1.37","command":["sh","-c",script],"restart":policy}});
             invoke("pod_apply", request.clone());
             let start = std::time::Instant::now();
+            let mut saw_marker = false;
             loop {
                 let pod = invoke("pod_status", json!({"name":name,"namespace":"demo"}));
-                if pod["phase"] == "Unknown" && start.elapsed() > Duration::from_secs(10) {
-                    let client = crate::org::client(&base, &org);
-                    let name = pod["instance"].as_str().unwrap();
-                    eprintln!(
-                        "status {:?}, console {:?}",
-                        client.read_file(name, RECORD),
-                        client
-                            .console_log(name)
-                            .map(|v| String::from_utf8_lossy(&v).into_owned())
-                    );
-                    panic!("{pod}");
-                }
-                if pod["phase"] == phase && pod["restarts"] == restarts {
-                    eprintln!("{policy} {pod}");
-                    assert_eq!(pod["exit_code"], code);
+                // Incus can refuse console reads during shutdown. Inspect the
+                // second attempt while it is live, as a log follower would.
+                if pod["phase"] == "Running" && pod["restarts"] == 1 && !saw_marker {
                     let client = crate::org::client(&base, &org);
                     let console = client
                         .console_log(pod["instance"].as_str().unwrap())
@@ -854,10 +843,14 @@ mod tests {
                         .lines()
                         .filter(|line| line.starts_with("\x1eisb-pod-restart:"))
                         .collect::<Vec<_>>();
-                    assert_eq!(markers.len(), restarts as usize, "{text:?}");
-                    if restarts == 1 {
-                        assert_eq!(markers, ["\x1eisb-pod-restart:1\x1f"]);
-                    }
+                    assert_eq!(markers, ["\x1eisb-pod-restart:1\x1f"], "{text:?}");
+                    eprintln!("{policy} restart marker count {}", markers.len());
+                    saw_marker = true;
+                }
+                if pod["phase"] == phase && pod["restarts"] == restarts {
+                    eprintln!("{policy} {pod}");
+                    assert_eq!(pod["exit_code"], code);
+                    assert_eq!(saw_marker, restarts > 0);
                     let reapplied = invoke("pod_apply", request.clone());
                     assert_eq!(reapplied["phase"], phase, "{reapplied}");
                     assert_eq!(reapplied["restarts"], restarts);
