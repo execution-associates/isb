@@ -69,7 +69,7 @@ Operators run as pods and talk to the API like anywhere else.
 | `emptyDir` | instance-local directory (or a volume deleted with the pod) |
 | `configMap` / `secret` / projected volumes | files written into the instance, re-synced on change (kubelet does ~60s) |
 | ServiceAccount token | projected token + CA written to `/var/run/secrets/kubernetes.io/serviceaccount`, refreshed before expiry |
-| PVC (StorageClass `isb`) | isb named volume, made by a small external provisioner; single host, so RWX works too |
+| PVC (StorageClass `isb`) | isb named volume provisioned by isb-vk for one pod at a time (RWO or RWOP). Restricted instances have separate ID maps, so RWX is refused |
 | `status.podIP` | the instance's address on the org bridge |
 | `kubectl logs` / `exec` / `cp` | isb's instance logs and exec websocket |
 | `kubectl top`, HPA | `/stats/summary` from isb metrics, read by metrics-server |

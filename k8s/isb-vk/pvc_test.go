@@ -145,13 +145,13 @@ func TestClaimLifecycle(t *testing.T) {
 
 func TestClaimModes(t *testing.T) {
 	c := testClaim()
-	for _, mode := range []v1.PersistentVolumeAccessMode{v1.ReadWriteOncePod, v1.ReadWriteMany, v1.ReadWriteOnce} {
+	for _, mode := range []v1.PersistentVolumeAccessMode{v1.ReadWriteOncePod, v1.ReadWriteOnce} {
 		c.Spec.AccessModes = []v1.PersistentVolumeAccessMode{mode}
 		if err := validateClaim(c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	c.Spec.AccessModes = []v1.PersistentVolumeAccessMode{v1.ReadOnlyMany}
+	c.Spec.AccessModes = []v1.PersistentVolumeAccessMode{v1.ReadWriteMany}
 	events := record.NewFakeRecorder(1)
 	p := provisioner{kube: fake.NewClientset(c), events: events}
 	if err := p.provision(t.Context(), types.NamespacedName{Namespace: c.Namespace, Name: c.Name}); err != nil {
@@ -159,7 +159,7 @@ func TestClaimModes(t *testing.T) {
 	}
 	select {
 	case event := <-events.Events:
-		if !strings.Contains(event, "ProvisioningFailed") || !strings.Contains(event, "ReadOnlyMany") {
+		if !strings.Contains(event, "ProvisioningFailed") || !strings.Contains(event, "ReadWriteMany") {
 			t.Fatal(event)
 		}
 	default:

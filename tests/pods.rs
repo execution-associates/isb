@@ -289,17 +289,11 @@ fn persistent_pod_volume() {
     assert!(call("pod_apply", missing).is_err());
     assert_eq!(created, writer.info().unwrap().created_at);
     assert!(write(&writer));
-    call("pod_apply", request("peer", false)).unwrap();
-    let peer = Sandbox::get(&client, "pod-demo-peer").unwrap();
-    read(&peer);
-    assert!(write(&peer));
     call("pod_apply", request("writer", true)).unwrap();
     assert_ne!(created, writer.info().unwrap().created_at);
     read(&writer);
     assert!(!write(&writer));
-    for name in ["writer", "peer"] {
-        call("pod_delete", json!({"namespace":"demo", "name":name})).unwrap();
-    }
+    call("pod_delete", json!({"namespace":"demo", "name":"writer"})).unwrap();
     isb::volume::remove(&client, &pool, volume).unwrap();
     assert!(isb::volume::get(&client, &pool, volume).unwrap().is_none());
 }

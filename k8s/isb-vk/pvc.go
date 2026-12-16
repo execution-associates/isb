@@ -112,7 +112,9 @@ func validateClaim(c *v1.PersistentVolumeClaim) error {
 	}
 	for _, mode := range s.AccessModes {
 		switch mode {
-		case v1.ReadWriteOnce, v1.ReadWriteMany:
+		case v1.ReadWriteOnce:
+		case v1.ReadWriteMany:
+			return errors.New("ReadWriteMany is unavailable because restricted instances have separate ID maps")
 		case v1.ReadWriteOncePod:
 			if len(s.AccessModes) != 1 {
 				return errors.New("ReadWriteOncePod must be used alone")

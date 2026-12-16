@@ -89,7 +89,10 @@ The role covers the storage controller only. The isb org token needs
 
 `isb` is the default StorageClass. `Immediate` works because every pod runs
 on one node and all storage is in the same org. Request a filesystem PVC
-with `ReadWriteOnce`, `ReadWriteOncePod` or `ReadWriteMany`. The scheduler
+with `ReadWriteOnce` or `ReadWriteOncePod`. Use one pod at a time even for
+`ReadWriteOnce`. Restricted instances have separate ID maps, so Incus
+refuses simultaneous mounts and isb-vk rejects `ReadWriteMany` with a
+`ProvisioningFailed` event. The scheduler
 enforces single-pod use for `ReadWriteOncePod`. Use normal scheduled pods.
 Raw block devices, selectors, clones, snapshots as data sources, resizing,
 subPath and host paths are unsupported.
