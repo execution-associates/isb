@@ -603,6 +603,12 @@ notes, and add one line to the K8s log when you stop.
   unit tests, plus host-run integration tests that create and remove a
   throwaway org (the `tests/pods.rs` pattern).
 - Branch each task off the integration branch's current head.
+- **Don't saturate titan.** Before a build, test or image build, check the
+  1-minute load (`cut -d' ' -f1 /proc/loadavg`) and wait while it is above
+  30. Run every heavy command under the shared lock
+  `flock /tmp/claude-1000/k8s-heavy.lock ...`, so one runs at a time.
+  Sandboxes get 4 CPUs, with `CARGO_BUILD_JOBS=4` and `GOMAXPROCS=4`.
+  Reuse a sandbox; don't make new ones.
 - Keep changes to isb-vk inside the files a task names, so parallel tasks
   merge cleanly. A task that needs a new field on the pod contract adds it
   to the contract in `notes/k8s-virtual-kubelet.md` first.
