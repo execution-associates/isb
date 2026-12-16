@@ -557,7 +557,7 @@ notes, and add one line to the K8s log when you stop.
 ### Phase 0: spike
 
 - [x] K0.1 Design and pod API contract (`notes/k8s-virtual-kubelet.md`).
-- [ ] K0.2 isb: the `pod` instance kind. Add the `pod_apply`, `pod_delete`,
+- [!] (astra-k0.2, blocked: auto mode refused the daemon wiring edits; draft 276cbca, does not compile) K0.2 isb: the `pod` instance kind. Add the `pod_apply`, `pod_delete`,
   `pod_status` and `pod_logs` daemon tools, exactly as the contract says.
   `instance_exec` and the `instance_file_*` tools must accept pods. The
   reaper, idle timeout and stack controller must skip `user.isb.kind=pod`.
@@ -566,7 +566,7 @@ notes, and add one line to the K8s log when you stop.
   in the dev sandbox; unit tests cover naming, ownership and the replace
   rule; an integration test (built in the sandbox, run on the host) applies
   `docker:nginx:1.27`, sees Running with an IP, reads logs, deletes it.
-- [ ] K0.3 K3s control plane as an isb stack: `examples/k8s/control-plane.yaml`
+- [x] (4a8c7dc) K0.3 K3s control plane as an isb stack: `examples/k8s/control-plane.yaml`
   runs `k3s server --disable-agent` (traefik, servicelb, local-storage and
   metrics-server off) in an unprivileged container. 6443 is published, and
   sqlite state lives on a named volume. **Verify:** on isb-test in org
@@ -574,7 +574,7 @@ notes, and add one line to the K8s log when you stop.
   works, and the state survives a redeploy. If `--disable-agent` fails
   there, record why, and switch to kube-apiserver +
   kube-controller-manager + kube-scheduler on kine.
-- [ ] K0.4 isb-vk: a Go module under `k8s/isb-vk/`, built on
+- [x] (298a906) K0.4 isb-vk: a Go module under `k8s/isb-vk/`, built on
   `github.com/virtual-kubelet/virtual-kubelet` (node package with
   NodeController and PodController). It registers node `isb`, and the
   provider maps single-container pods onto the contract's tools through
@@ -601,6 +601,11 @@ here once K0.5 passes.
 
 - 2026-12-16: design and contract written; K0.2 to K0.4 handed to Astra
   agents.
+- 2026-12-16: all three agents stopped on a lasso model-gateway 503 and were resumed. isb-test is unreachable (SSH timeout, tailnet offline), so K0.3 verifies in the preview VM (`mise run preview`, its own isb) instead.
+- 2026-12-16: K0.4 merged (0745d7c), plus the node Ready fix (08bc04c). K0.2 is blocked: auto mode refused its daemon wiring, guard and contract edits, so draft 276cbca stops at E0433 (pods module not registered). It waits on Stephan's approval.
+- 2026-12-16: K0.3 (4a8c7dc) verified K3s v1.37.3+k3s1 with `--disable-agent` (CoreDNS off too) in the preview VM, org `k8s-test`, while isb-test was down. Readiness, namespaces and the kube-system UID survived a replica replacement. Stack `k8s` stays up in the preview for K0.5; the preview mounts the K0.3 worktree at /src.
+
+- 2026-12-16: K0.4 (astra-k0.4, 298a906) passed fake HTTP tests, vet and static build in dev-base. K0.5 needs the kubelet serving keypair, client CA, API server client CN and node IP.
 
 ## Log
 
