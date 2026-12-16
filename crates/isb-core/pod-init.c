@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t child, stopping;
@@ -45,6 +46,8 @@ int main(int argc, char **argv) {
 
     unsigned delay = 10;
     for (unsigned restarts = 0;; restarts++) {
+        struct timespec started, ended;
+        clock_gettime(CLOCK_MONOTONIC, &started);
         if (restarts > 0)
             fprintf(stderr, "\036isb-pod-restart:%u\037\n", restarts);
         pid_t pid = fork();
@@ -79,9 +82,16 @@ int main(int argc, char **argv) {
         // No descendants of this attempt should survive into the next.
         kill(-1, SIGKILL);
         record(fd, restarts, -2);
-        sleep(delay);
-        if (stopping)
+        clock_gettime(CLOCK_MONOTONIC, &ended);
+        if (ended.tv_sec - started.tv_sec >= 600)
+            delay = 10;
+        unsigned remaining = delay;
+        while (remaining && !stopping)
+            remaining = sleep(remaining);
+        if (stopping) {
+            record(fd, restarts, code);
             return 128 + stopping;
+        }
         delay = delay < 150 ? 2 * delay : 300;
     }
 }

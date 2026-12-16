@@ -417,10 +417,27 @@ fn restarts(audit: Option<&AuditLog>, org: &OrgId, i: &SandboxInfo) -> Result<us
 
 // Nonnegative codes are final. -1 means running and -2 waiting for retry.
 fn read_record(data: &[u8]) -> Option<(usize, i64)> {
+    if data.len() != 16 || data.last() != Some(&b'\n') {
+        return None;
+    }
     let (count, code) = std::str::from_utf8(data).ok()?.trim_end().split_once(' ')?;
     let count = count.parse::<u32>().ok()?;
     let code = code.parse().ok()?;
     (count <= i32::MAX as u32 && (-2..=255).contains(&code)).then_some((count as usize, code))
+}
+
+// A guest can replace the status file. Read at most the fixed record plus
+// one byte to detect a longer response. A missing file during create is OK.
+fn pod_record(client: &Client, name: &str) -> Result<Option<(usize, i64)>> {
+    use std::io::Read;
+    let url = format!("{}/files?path={RECORD}", path(name));
+    let mut data = Vec::with_capacity(17);
+    match client.get_stream(&url, Duration::from_secs(5)) {
+        Ok(body) => body.take(17).read_to_end(&mut data)?,
+        Err(e) if e.is_not_found() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(read_record(&data))
 }
 
 fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -> Result<Value> {
@@ -428,10 +445,7 @@ fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -
     let config = &i.config;
     let supervised = config.contains_key(POLICY);
     let record = if supervised {
-        client
-            .read_file(&i.name, RECORD)?
-            .as_deref()
-            .and_then(read_record)
+        pod_record(client, &i.name)?
     } else {
         None
     };
@@ -753,7 +767,13 @@ mod tests {
     fn pod_status_record() {
         assert_eq!(read_record(b"0000000001 0003\n"), Some((1, 3)));
         assert_eq!(read_record(b"0000000000 -002\n"), Some((0, -2)));
-        for bad in ["", "1", "1 -3", "2 256", "4294967295 0"] {
+        for bad in [
+            "",
+            "1",
+            "0000000001 -003\n",
+            "0000000002 0256\n",
+            "4294967295 0000\n",
+        ] {
             assert_eq!(read_record(bad.as_bytes()), None);
         }
     }
