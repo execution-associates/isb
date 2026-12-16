@@ -125,9 +125,10 @@ whole CPUs and decimal bytes respectively.
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
-  `user`, `dns_search` or `working_dir` replaces the instance (same name, new
-  instance). A new pod UID also replaces the instance so emptyDir starts fresh.
-  A changed `files` rewrites them in place and removes previously projected files omitted from the new list.
+  `user`, `dns_search`, `working_dir`, `restart` or pod UID replaces the
+  instance (same name, new instance), so emptyDir starts fresh for a new pod.
+  A changed `files` rewrites them in place and removes previously projected
+  files omitted from the new list.
 - Response: `pod_status` for this pod.
 
 **`pod_dns_set`** (member). `{owner?, records}` replaces the caller’s entire
@@ -150,7 +151,12 @@ not an error.
   for clients using that field.
 
 - `started_at` is integer Unix seconds. `restarts` and `exit_code` are integers.
-  A terminal pod reports the main process's exit code.
+  `restarts` counts attempts after the first for this instance. A terminal
+  pod reports the main process's exit code (128 plus the signal if killed).
+  During retry backoff the pod reports `Pending`, `ready: false` and message
+  `CrashLoopBackOff`. The provider maps this to a running pod with a waiting
+  container. `on-failure` retries only nonzero exits, `always` retries all
+  exits and `no` never retries.
 
 **`pod_logs`** (viewer). `{name, namespace?, tail?, since?, timestamps?, previous?, follow?}` returns
 `{lines: [..]}` with the main process's stdout and stderr as an array of
@@ -170,6 +176,11 @@ leading byte 1 for stdout or 2 for stderr on server binary messages and
 the running pod's Incus console (merged output). It requires `instance_exec`.
 Disconnecting detaches without stopping the pod. Both modes accept binary
 input and the usual resize, error and exit controls.
+
+Immediately before each retry fork, pod init writes one stderr line
+`\036isb-pod-restart:%u\037\n` (octal control characters, decimal restart
+count starting at 1). This internal delimiter separates attempts for
+`kubectl logs --previous`.
 
 Exec and file copies reuse `instance_exec`, `instance_file_read` and
 `instance_file_write`, which must accept `kind: pod` instances.

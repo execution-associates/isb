@@ -20,6 +20,9 @@ const OWNER: &str = "user.isb.pod.owner";
 const REV: &str = "user.isb.pod.revision";
 const PATHS: &str = "user.isb.pod.paths";
 const FILES: &str = "user.isb.pod.files";
+const INIT: &str = "/etc/isb/pod-init";
+const RECORD: &str = "/etc/isb/pod-status";
+const POLICY: &str = "user.isb.pod.restart";
 const CHECK: &str = "user.isb.pod.healthcheck";
 
 type Map = BTreeMap<String, String>;
@@ -180,6 +183,9 @@ struct Upload {
 impl Directory {
     fn decode(&self) -> Result<Upload> {
         let path = files::clean_path(&self.path)?;
+        if matches!(path.as_str(), INIT | RECORD) {
+            return Err(Error::invalid("reserved pod supervisor path"));
+        }
         if let Some(why) = files::refuse_path(&path, false, &[]) {
             return Err(Error::Forbidden(why));
         }
@@ -263,6 +269,7 @@ impl Spec {
             &self.env,
             &self.user,
             &self.working_dir,
+            self.restart.unwrap_or(RestartMode::Always),
         );
         if self.dns_search.is_empty() {
             hash(&serde_json::to_vec(&immutable).unwrap())
@@ -286,12 +293,33 @@ impl Spec {
         s.cpus.clone_from(&self.cpus);
         s.memory.clone_from(&self.mem_limit);
         s.labels.clone_from(&self.labels);
-        s.restart = Some(self.restart.unwrap_or(RestartMode::Always));
+        // The pod init owns retries. Incus autorestart cannot distinguish
+        // a successful exit from a failure and would restart completed jobs.
+        s.restart = Some(RestartMode::No);
         s.healthcheck.clone_from(&self.healthcheck);
         s.health_probe().map_err(Error::invalid)?;
         policy::RemotePolicy::default().check_spec(&s, Path::new("/"))?;
         Ok(s)
     }
+}
+
+// The pod's restart policy as the config value pod init reads.
+fn restart_policy(restart: Option<RestartMode>) -> &'static str {
+    match restart.unwrap_or(RestartMode::Always) {
+        RestartMode::No => "no",
+        RestartMode::OnFailure => "on-failure",
+        _ => "always",
+    }
+}
+
+// Paths of the files this apply writes, recorded so the next apply can
+// remove the ones it no longer projects.
+fn uploaded_paths(uploads: &[Upload]) -> Vec<&str> {
+    uploads
+        .iter()
+        .filter(|u| u.data.is_some())
+        .map(|u| u.path.as_str())
+        .collect()
 }
 
 fn apply(
@@ -355,15 +383,13 @@ fn apply(
         Some(_) => return Err(Error::AlreadyExists(instance)),
     };
     let rev = a.spec.revision();
+    let policy = restart_policy(a.spec.restart);
     let files = hash(&serde_json::to_vec(&(&a.spec.dirs, &a.spec.files)).unwrap());
-    let paths: Vec<_> = uploads
-        .iter()
-        .filter(|u| u.data.is_some())
-        .map(|u| u.path.as_str())
-        .collect();
+    let paths = uploaded_paths(&uploads);
     desired.config.extend([
         (PATHS.into(), serde_json::to_string(&paths).unwrap()),
         (KIND.into(), "pod".into()),
+        (POLICY.into(), policy.into()),
         (NAME.into(), a.name),
         (NS.into(), a.namespace),
         (UID.into(), a.uid),
@@ -392,26 +418,72 @@ fn apply(
             prune_files(&client, &instance, i.config.get(PATHS), &paths)?;
             deliver(&client, &instance, &uploads)?;
         }
+        // The pre-start hook installed the supervisor around this exact argv.
+        desired.config.remove("oci.entrypoint");
         // A completed job stays completed across identical applies.
         let mut plan = sandbox::plan_desired(&client, &desired, Default::default())?;
         plan.actions
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
-        create(&client, desired, uploads)?;
+        create(&client, desired, uploads, policy)?;
     }
     let raw = client.get(&path(&instance))?;
     workers.observe(&client, &SandboxInfo::from_api(&raw))?;
     Ok(json!({"pods": [status(workers, &client, audit, org, &raw)?]}))
 }
 
-fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> Result<()> {
+// Incus fills oci.entrypoint from the image at creation, before this hook.
+// Preserve its quoting and the OCI uid, cwd and environment, even when the
+// image contains no shell. LXC only logs nonzero exits at INFO and Incus
+// defaults to WARN. The shutdown event carries no wait status.
+#[cfg(target_os = "linux")]
+fn install_init(client: &Client, name: &str, policy: &str) -> Result<()> {
+    let raw = client.get(&path(name))?;
+    let config = &raw["config"];
+    let command = config["oci.entrypoint"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::invalid("pod image has no entrypoint or command"))?;
+    let id = |key: &str| {
+        config[key]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    files::make_parents(client, name, INIT, 0, 0)?;
+    client.push_file(name, INIT, supervise::POD_INIT, 0, 0, 0o555)?;
+    client.push_file(name, RECORD, b"", id("oci.uid"), id("oci.gid"), 0o600)?;
+    client.mutate(
+        "PATCH",
+        &path(name),
+        Some(&json!({"config":{
+            "oci.entrypoint":format!("{INIT} {policy} {command}")
+        }})),
+        "install pod init",
+        client.get_timeouts().other,
+    )?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_init(_: &Client, _: &str, _: &str) -> Result<()> {
+    Err(Error::invalid("pod supervision requires a Linux daemon"))
+}
+
+fn create(
+    client: &Client,
+    mut desired: plan::Desired,
+    uploads: Vec<Upload>,
+    policy: &'static str,
+) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let created = Arc::new(AtomicBool::new(false));
     let seen = created.clone();
     desired.before_start = Some(plan::BeforeStart(Arc::new(move |client, name| {
         seen.store(true, Ordering::Release);
-        deliver(client, name, &uploads)
+        deliver(client, name, &uploads)?;
+        install_init(client, name, policy)
     })));
     let plan = sandbox::plan_desired(client, &desired, Default::default())?;
     if !plan
@@ -453,6 +525,31 @@ fn restarts(audit: Option<&AuditLog>, org: &OrgId, i: &SandboxInfo) -> Result<us
     Ok(rows.len().saturating_sub(1))
 }
 
+// Nonnegative codes are final. -1 means running and -2 waiting for retry.
+fn read_record(data: &[u8]) -> Option<(usize, i64)> {
+    if data.len() != 16 || data.last() != Some(&b'\n') {
+        return None;
+    }
+    let (count, code) = std::str::from_utf8(data).ok()?.trim_end().split_once(' ')?;
+    let count = count.parse::<u32>().ok()?;
+    let code = code.parse().ok()?;
+    (count <= i32::MAX as u32 && (-2..=255).contains(&code)).then_some((count as usize, code))
+}
+
+// A guest can replace the status file. Read at most the fixed record plus
+// one byte to detect a longer response. A missing file during create is OK.
+fn pod_record(client: &Client, name: &str) -> Result<Option<(usize, i64)>> {
+    use std::io::Read;
+    let url = format!("{}/files?path={RECORD}", path(name));
+    let mut data = Vec::with_capacity(17);
+    match client.get_stream(&url, Duration::from_secs(5)) {
+        Ok(body) => body.take(17).read_to_end(&mut data)?,
+        Err(e) if e.is_not_found() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(read_record(&data))
+}
+
 fn status(
     workers: &Workers,
     client: &Client,
@@ -462,18 +559,35 @@ fn status(
 ) -> Result<Value> {
     let i = SandboxInfo::from_api(raw);
     let config = &i.config;
-    let running = i.status.eq_ignore_ascii_case("running");
-    let code = raw["exit_code"].as_i64();
+    let supervised = config.contains_key(POLICY);
+    let record = if supervised {
+        pod_record(client, &i.name)?
+    } else {
+        None
+    };
+    let running = i.status == "Running" && (!supervised || matches!(record, Some((_, -1))));
+    let code = record
+        .map(|(_, code)| code)
+        .filter(|code| *code >= 0)
+        .or_else(|| raw["exit_code"].as_i64());
     let phase = match i.status.as_str() {
-        "Running" => "Running",
-        "Starting" | "Creating" => "Pending",
+        // The supervisor publishes a final code before the Incus shutdown
+        // hook finishes. Direct GET and list can disagree during that window.
+        _ if supervised && code == Some(0) => "Succeeded",
+        _ if supervised && code.is_some() => "Failed",
+        "Running" if running => "Running",
+        "Running" | "Starting" | "Creating" => "Pending",
         "Stopped" if code == Some(0) => "Succeeded",
         "Error" | "Aborted" => "Failed",
         "Stopped" if code.is_some() => "Failed",
         _ => "Unknown",
     };
     let mut ready = running;
-    let mut message = String::new();
+    let mut message = if matches!(record, Some((_, -2))) {
+        "CrashLoopBackOff".to_owned()
+    } else {
+        String::new()
+    };
     let mut ip = None;
     let mut started = raw["last_used_at"].as_str();
     let state;
@@ -509,7 +623,7 @@ fn status(
         "name": config.get(NAME), "namespace": config.get(NS), "uid": config.get(UID),
         "instance": i.name, "phase": phase, "ready": ready, "ip": ip,
         "started_at": started.and_then(crate::history::rfc3339_ms).unwrap_or(0).max(0) / 1000,
-        "restarts": restarts(audit, org, &i)?,
+        "restarts": if supervised {record.map_or(0, |(count,_)|count)} else {restarts(audit, org, &i)?},
         "exit_code": code.unwrap_or(if phase == "Failed" { 1 } else { 0 }), "message": message
     }))
 }
@@ -855,5 +969,109 @@ mod tests {
         ]);
         assert_eq!(crate::sandbox_life::kind_of(&labels), "pod");
         assert_eq!(crate::sandbox_life::reap_reason(&labels, 10, 1), None);
+    }
+
+    #[test]
+    fn pod_status_record() {
+        assert_eq!(read_record(b"0000000001 0003\n"), Some((1, 3)));
+        assert_eq!(read_record(b"0000000000 -002\n"), Some((0, -2)));
+        for bad in [
+            "",
+            "1",
+            "0000000001 -003\n",
+            "0000000002 0256\n",
+            "4294967295 0000\n",
+        ] {
+            assert_eq!(read_record(bad.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn pod_exit_codes() {
+        if std::env::var("ISB_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+        let base = Client::new().timeouts(isb_core::Timeouts {
+            request: Duration::from_secs(180),
+            ..Default::default()
+        });
+        let org = OrgId::new(format!("isbt-k11-{}", std::process::id())).unwrap();
+        crate::org::ensure(&base, &org, &Default::default(), &mut |l| eprintln!("{l}")).unwrap();
+        struct Cleanup<'a>(&'a Client, &'a OrgId);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                crate::org::remove(self.0, self.1, true, &mut |_| {}).unwrap();
+            }
+        }
+        let _cleanup = Cleanup(&base, &org);
+        let workers = Workers::default();
+        let invoke = |tool: &str, mut request: Value| {
+            request["org"] = json!(org);
+            call(
+                &workers,
+                &base,
+                None,
+                tool,
+                request,
+                &Caller::Local { uid: None },
+            )
+            .unwrap()["pods"][0]
+                .clone()
+        };
+        for (name, policy, script, phase, code, restarts) in [
+            ("bad", "no", "exit 3", "Failed", 3, 0),
+            ("good", "no", "exit 0", "Succeeded", 0, 0),
+            (
+                "retry",
+                "on-failure",
+                "test -f /done && exec sleep 4; touch /done; exit 3",
+                "Succeeded",
+                0,
+                1,
+            ),
+            (
+                "always",
+                "always",
+                "test -f /done && exec sleep 60; touch /done; exit 0",
+                "Running",
+                0,
+                1,
+            ),
+        ] {
+            let request = json!({"namespace":"demo","name":name,"uid":name,"spec":{"image":"docker:busybox:1.37","command":["sh","-c",script],"restart":policy}});
+            invoke("pod_apply", request.clone());
+            let start = std::time::Instant::now();
+            let mut saw_marker = false;
+            loop {
+                let pod = invoke("pod_status", json!({"name":name,"namespace":"demo"}));
+                // Incus can refuse console reads during shutdown. Inspect the
+                // second attempt while it is live, as a log follower would.
+                if pod["phase"] == "Running" && pod["restarts"] == 1 && !saw_marker {
+                    let client = crate::org::client(&base, &org);
+                    let console = client
+                        .console_log(pod["instance"].as_str().unwrap())
+                        .unwrap();
+                    let text = String::from_utf8_lossy(&console);
+                    let markers = text
+                        .lines()
+                        .filter(|line| line.starts_with("\x1eisb-pod-restart:"))
+                        .collect::<Vec<_>>();
+                    assert_eq!(markers, ["\x1eisb-pod-restart:1\x1f"], "{text:?}");
+                    eprintln!("{policy} restart marker count {}", markers.len());
+                    saw_marker = true;
+                }
+                if pod["phase"] == phase && pod["restarts"] == restarts {
+                    eprintln!("{policy} {pod}");
+                    assert_eq!(pod["exit_code"], code);
+                    assert_eq!(saw_marker, restarts > 0);
+                    let reapplied = invoke("pod_apply", request.clone());
+                    assert_eq!(reapplied["phase"], phase, "{reapplied}");
+                    assert_eq!(reapplied["restarts"], restarts);
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(60), "{pod}");
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
     }
 }
