@@ -66,11 +66,7 @@ fn pod_acl() {
     reaches(&a, &server, false);
     reaches(&b, &server, false);
     reaches(&server, &a, true);
-    let dns = server
-        .0
-        .exec(["nslookup", "client.demo.svc.cluster.local"])
-        .unwrap();
-    assert!(dns.stdout_text().contains(&a.1));
+    check_dns(&server.0, &a.1);
     assert_eq!(status("server")["ready"], true);
     let allow = policy(
         json!([{"peers":[a.1],"port":8080,"end_port":8081,"protocol":"TCP"}]),
@@ -81,16 +77,19 @@ fn pod_acl() {
     reaches(&a, &server, true);
     reaches(&b, &server, false);
     reaches(&server, &b, false);
-    let dns = server
-        .0
-        .exec(["nslookup", "client.demo.svc.cluster.local"])
-        .unwrap();
-    assert!(
-        dns.stdout_text().contains(&a.1),
-        "{} {}",
-        dns.stdout_text(),
-        dns.stderr_text()
+    // Change just the rules on an attached ACL without changing NIC defaults.
+    call(
+        "pod_acl_set",
+        policy(json!([{"peers":[b.1],"port":8080,"protocol":"TCP"}]), true),
     );
+    reaches(&a, &server, false);
+    reaches(&b, &server, true);
+    call(
+        "pod_acl_set",
+        policy(json!([{"peers":["0.0.0.0/0"]}]), true),
+    );
+    reaches(&a, &server, true);
+    check_dns(&server.0, &a.1);
     assert_eq!(status("server")["ready"], true);
     call("pod_acl_set", json!({"pods":[]}));
     reaches(&a, &server, true);
@@ -131,4 +130,16 @@ fn reaches(from: &(Sandbox, String), to: &(Sandbox, String), expected: bool) {
     if expected {
         assert_eq!(out.stdout_text(), "ok\n");
     }
+}
+
+fn check_dns(server: &Sandbox, ip: &str) {
+    let dns = server
+        .exec(["nslookup", "client.demo.svc.cluster.local"])
+        .unwrap();
+    assert!(
+        dns.stdout_text().contains(ip),
+        "{} {}",
+        dns.stdout_text(),
+        dns.stderr_text()
+    );
 }
