@@ -178,6 +178,10 @@ func (r status) podStatus(pod *v1.Pod) v1.PodStatus {
 		cs.State.Terminated = term
 	default:
 		cs.State.Waiting = &v1.ContainerStateWaiting{Reason: string(r.Phase), Message: r.Message}
+		if r.Phase == v1.PodPending && r.Message == "CrashLoopBackOff" {
+			s.Phase = v1.PodRunning
+			cs.State.Waiting.Reason = r.Message
+		}
 	}
 	s.ContainerStatuses = []v1.ContainerStatus{cs}
 	return s

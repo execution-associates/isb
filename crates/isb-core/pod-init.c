@@ -32,7 +32,7 @@ static void record(int fd, unsigned restarts, int code) {
 int main(int argc, char **argv) {
     if (getpid() != 1 || argc < 3)
         return 125;
-    int fd = open("/.isb-pod-status", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open("/etc/isb/pod-status", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         perror("pod-init: open status");
         return 125;

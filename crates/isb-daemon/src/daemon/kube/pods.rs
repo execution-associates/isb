@@ -17,6 +17,9 @@ const UID: &str = "user.isb.k8s.uid";
 const OWNER: &str = "user.isb.pod.owner";
 const REV: &str = "user.isb.pod.revision";
 const FILES: &str = "user.isb.pod.files";
+const INIT: &str = "/etc/isb/pod-init";
+const RECORD: &str = "/etc/isb/pod-status";
+const POLICY: &str = "user.isb.pod.restart";
 const CHECK: &str = "user.isb.pod.healthcheck";
 
 type Map = BTreeMap<String, String>;
@@ -163,6 +166,9 @@ struct Upload {
 impl File {
     fn decode(&self) -> Result<Upload> {
         let path = files::clean_path(&self.path)?;
+        if matches!(path.as_str(), INIT | RECORD) {
+            return Err(Error::invalid("reserved pod supervisor path"));
+        }
         if let Some(why) = files::refuse_path(&path, false, &[]) {
             return Err(Error::Forbidden(why));
         }
@@ -193,6 +199,7 @@ impl Spec {
             &self.env,
             &self.user,
             &self.working_dir,
+            self.restart.unwrap_or(RestartMode::Always),
         );
         hash(&serde_json::to_vec(&immutable).unwrap())
     }
@@ -212,7 +219,9 @@ impl Spec {
         s.cpus.clone_from(&self.cpus);
         s.memory.clone_from(&self.mem_limit);
         s.labels.clone_from(&self.labels);
-        s.restart = Some(self.restart.unwrap_or(RestartMode::Always));
+        // The pod init owns retries. Incus autorestart cannot distinguish
+        // a successful exit from a failure and would restart completed jobs.
+        s.restart = Some(RestartMode::No);
         s.healthcheck.clone_from(&self.healthcheck);
         s.health_probe().map_err(Error::invalid)?;
         policy::RemotePolicy::default().check_spec(&s, Path::new("/"))?;
@@ -266,9 +275,15 @@ fn apply(
         Some(_) => return Err(Error::AlreadyExists(instance)),
     };
     let rev = a.spec.revision();
+    let policy = match a.spec.restart.unwrap_or(RestartMode::Always) {
+        RestartMode::No => "no",
+        RestartMode::OnFailure => "on-failure",
+        _ => "always",
+    };
     let files = hash(&serde_json::to_vec(&a.spec.files).unwrap());
     desired.config.extend([
         (KIND.into(), "pod".into()),
+        (POLICY.into(), policy.into()),
         (NAME.into(), a.name),
         (NS.into(), a.namespace),
         (UID.into(), a.uid),
@@ -285,9 +300,9 @@ fn apply(
         .config
         .entry("boot.autorestart".into())
         .or_insert_with(|| "false".into());
-    let replace = old
-        .as_ref()
-        .is_some_and(|i| i.config.get(REV) != Some(&rev));
+    let replace = old.as_ref().is_some_and(|i| {
+        i.config.get(REV) != Some(&rev) || i.config.get(UID) != desired.config.get(UID)
+    });
     if replace {
         Sandbox::remove(&client, &instance, true)?;
     }
@@ -295,24 +310,70 @@ fn apply(
         if i.config.get(FILES) != Some(&files) {
             deliver(&client, &instance, &uploads)?;
         }
+        // The pre-start hook installed the supervisor around this exact argv.
+        desired.config.remove("oci.entrypoint");
         // A completed job stays completed across identical applies.
         let mut plan = sandbox::plan_desired(&client, &desired, Default::default())?;
         plan.actions
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
-        create(&client, desired, uploads)?;
+        create(&client, desired, uploads, policy)?;
     }
     Ok(json!({"pods": [status(&client, audit, org, &client.get(&path(&instance))?)?]}))
 }
 
-fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> Result<()> {
+// Incus fills oci.entrypoint from the image at creation, before this hook.
+// Preserve its quoting and the OCI uid, cwd and environment, even when the
+// image contains no shell. LXC only logs nonzero exits at INFO and Incus
+// defaults to WARN. The shutdown event carries no wait status.
+#[cfg(target_os = "linux")]
+fn install_init(client: &Client, name: &str, policy: &str) -> Result<()> {
+    let raw = client.get(&path(name))?;
+    let config = &raw["config"];
+    let command = config["oci.entrypoint"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Error::invalid("pod image has no entrypoint or command"))?;
+    let id = |key: &str| {
+        config[key]
+            .as_str()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    files::make_parents(client, name, INIT, 0, 0)?;
+    client.push_file(name, INIT, supervise::POD_INIT, 0, 0, 0o555)?;
+    client.push_file(name, RECORD, b"", id("oci.uid"), id("oci.gid"), 0o600)?;
+    client.mutate(
+        "PATCH",
+        &path(name),
+        Some(&json!({"config":{
+            "oci.entrypoint":format!("{INIT} {policy} {command}")
+        }})),
+        "install pod init",
+        client.get_timeouts().other,
+    )?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn install_init(_: &Client, _: &str, _: &str) -> Result<()> {
+    Err(Error::invalid("pod supervision requires a Linux daemon"))
+}
+
+fn create(
+    client: &Client,
+    mut desired: plan::Desired,
+    uploads: Vec<Upload>,
+    policy: &'static str,
+) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
     let created = Arc::new(AtomicBool::new(false));
     let seen = created.clone();
     desired.before_start = Some(plan::BeforeStart(Arc::new(move |client, name| {
         seen.store(true, Ordering::Release);
-        deliver(client, name, &uploads)
+        deliver(client, name, &uploads)?;
+        install_init(client, name, policy)
     })));
     let plan = sandbox::plan_desired(client, &desired, Default::default())?;
     if !plan
@@ -354,21 +415,45 @@ fn restarts(audit: Option<&AuditLog>, org: &OrgId, i: &SandboxInfo) -> Result<us
     Ok(rows.len().saturating_sub(1))
 }
 
+// Nonnegative codes are final. -1 means running and -2 waiting for retry.
+fn read_record(data: &[u8]) -> Option<(usize, i64)> {
+    let (count, code) = std::str::from_utf8(data).ok()?.trim_end().split_once(' ')?;
+    let count = count.parse::<u32>().ok()?;
+    let code = code.parse().ok()?;
+    (count <= i32::MAX as u32 && (-2..=255).contains(&code)).then_some((count as usize, code))
+}
+
 fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -> Result<Value> {
     let i = SandboxInfo::from_api(raw);
     let config = &i.config;
-    let running = i.status.eq_ignore_ascii_case("running");
-    let code = raw["exit_code"].as_i64();
+    let supervised = config.contains_key(POLICY);
+    let record = if supervised {
+        client
+            .read_file(&i.name, RECORD)?
+            .as_deref()
+            .and_then(read_record)
+    } else {
+        None
+    };
+    let running = i.status == "Running" && (!supervised || matches!(record, Some((_, -1))));
+    let code = record
+        .map(|(_, code)| code)
+        .filter(|code| *code >= 0)
+        .or_else(|| raw["exit_code"].as_i64());
     let phase = match i.status.as_str() {
-        "Running" => "Running",
-        "Starting" | "Creating" => "Pending",
+        "Running" if running => "Running",
+        "Running" | "Starting" | "Creating" => "Pending",
         "Stopped" if code == Some(0) => "Succeeded",
         "Error" | "Aborted" => "Failed",
         "Stopped" if code.is_some() => "Failed",
         _ => "Unknown",
     };
     let mut ready = running;
-    let mut message = String::new();
+    let mut message = if matches!(record, Some((_, -2))) {
+        "CrashLoopBackOff".to_owned()
+    } else {
+        String::new()
+    };
     let mut ip = None;
     let mut started = raw["last_used_at"].as_str();
     let state;
@@ -398,7 +483,7 @@ fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -
         "name": config.get(NAME), "namespace": config.get(NS), "uid": config.get(UID),
         "instance": i.name, "phase": phase, "ready": ready, "ip": ip,
         "started_at": started.and_then(crate::history::rfc3339_ms).unwrap_or(0).max(0) / 1000,
-        "restarts": restarts(audit, org, &i)?,
+        "restarts": if supervised {record.map_or(0, |(count,_)|count)} else {restarts(audit, org, &i)?},
         "exit_code": code.unwrap_or(if phase == "Failed" { 1 } else { 0 }), "message": message
     }))
 }
@@ -663,6 +748,16 @@ mod tests {
         assert_eq!(crate::sandbox_life::kind_of(&labels), "pod");
         assert_eq!(crate::sandbox_life::reap_reason(&labels, 10, 1), None);
     }
+
+    #[test]
+    fn pod_status_record() {
+        assert_eq!(read_record(b"0000000001 0003\n"), Some((1, 3)));
+        assert_eq!(read_record(b"0000000000 -002\n"), Some((0, -2)));
+        for bad in ["", "1", "1 -3", "2 256", "4294967295 0"] {
+            assert_eq!(read_record(bad.as_bytes()), None);
+        }
+    }
+
     #[test]
     fn pod_exit_codes() {
         if std::env::var("ISB_INTEGRATION").as_deref() != Ok("1") {

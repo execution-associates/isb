@@ -112,7 +112,7 @@ whole CPUs and decimal bytes respectively.
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
-  `user` or `working_dir` replaces the instance (same name, new
+  `user`, `working_dir`, `restart` or pod UID replaces the instance (same name, new
   instance). A changed `files` rewrites them in place.
 - Response: `pod_status` for this pod.
 
@@ -128,7 +128,12 @@ not an error.
 - `ready` follows the healthcheck. Without one, it means "running".
 
 - `started_at` is integer Unix seconds. `restarts` and `exit_code` are integers.
-  A terminal pod reports the main process's exit code.
+  `restarts` counts attempts after the first for this instance. A terminal
+  pod reports the main process's exit code (128 plus the signal if killed).
+  During retry backoff the pod reports `Pending`, `ready: false` and message
+  `CrashLoopBackOff`. The provider maps this to a running pod with a waiting
+  container. `on-failure` retries only nonzero exits, `always` retries all
+  exits and `no` never retries.
 
 **`pod_logs`** (viewer). `{name, namespace?, tail?, since?}` returns
 `{lines: [..]}` with the main process's stdout and stderr as an array of
