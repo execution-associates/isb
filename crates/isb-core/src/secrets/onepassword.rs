@@ -316,7 +316,7 @@ impl Driver for OnePasswordDriver {
 }
 
 /// `2026-10-03T05:12:11Z` (or with an offset) as unix seconds.
-fn rfc3339_to_unix(s: &str) -> Option<u64> {
+pub(crate) fn rfc3339_to_unix(s: &str) -> Option<u64> {
     let (date, rest) = s.split_once('T')?;
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);

@@ -200,10 +200,12 @@ pub(crate) fn registry_cmd(ctx: &Ctx, cmd: RegistryCmd) -> Result<u8> {
                 eprintln!("{}", l.as_str().unwrap_or_default());
             }
             println!(
-                "{} {} manifest(s), kept {} tag(s)",
+                "{} {} manifest(s), kept {} tag(s); {} cached image(s) in incus, {} MB",
                 if dry_run { "would delete" } else { "deleted" },
                 r["deleted"].as_array().map(Vec::len).unwrap_or(0),
-                r["kept"]
+                r["kept"],
+                r["cached_images"].as_array().map(Vec::len).unwrap_or(0),
+                r["cached_bytes"].as_u64().unwrap_or(0) / 1_000_000
             );
             Ok(0)
         }

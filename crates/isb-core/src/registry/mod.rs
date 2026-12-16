@@ -17,8 +17,11 @@
 //!   `registry:<app>:<tag>` (or `@sha256:...`), always resolved in the org
 //!   the stack or sandbox lives in, so one org cannot name another's images.
 
+mod cache;
 pub mod oci;
 pub mod tls;
+
+pub use cache::{CACHE_GRACE, CachedImage, select_stale_cached};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -474,6 +477,11 @@ pub struct GcReport {
     pub dry_run: bool,
     /// The registry's own garbage-collect output, last lines.
     pub collect: String,
+    /// incus' cached copies of registry images that were deleted (or, dry,
+    /// would be): see [`Registry::prune_image_cache`].
+    pub cached_images: Vec<CachedImage>,
+    /// Their size, bytes.
+    pub cached_bytes: u64,
 }
 
 /// Which manifests retention deletes from one repository: everything but
@@ -805,6 +813,7 @@ impl Registry {
                 report.deleted.push(what);
             }
         }
+        self.prune_image_cache_into(&mut report, protected, log);
         if dry_run {
             return Ok(report);
         }

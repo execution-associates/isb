@@ -140,6 +140,40 @@ fn new_build_id() -> String {
     )
 }
 
+/// How often the daemon deletes incus' stale cached copies of registry
+/// images, and how long after start it first does.
+const IMAGE_CACHE_SWEEP: Duration = Duration::from_secs(3600);
+const IMAGE_CACHE_FIRST: Duration = Duration::from_secs(600);
+
+/// Every deploy of a new digest leaves incus a cached image of ~its size,
+/// kept for `images.remote_cache_expiry` days: delete the ones no instance
+/// uses and no deployed stack runs or would roll back to, every hour. Hosts
+/// without a local registry skip it. The first pass waits for the stacks to
+/// have been loaded.
+fn spawn_image_cache_sweep(client: Client, ctl: Controller) {
+    let _ = std::thread::Builder::new()
+        .name("isb-image-cache".into())
+        .spawn(move || {
+            std::thread::sleep(IMAGE_CACHE_FIRST);
+            loop {
+                if let Ok(reg) = crate::registry::Registry::shared(&client) {
+                    let protected = crate::registry::protected_by(&ctl.definitions());
+                    let mut log = |l: &str| eprintln!("isb serve: {l}");
+                    match reg.prune_image_cache(&protected, false, &mut log) {
+                        Ok((gone, bytes)) if !gone.is_empty() => eprintln!(
+                            "isb serve: deleted {} cached registry image(s), {} MB",
+                            gone.len(),
+                            bytes / 1_000_000
+                        ),
+                        Ok(_) => {}
+                        Err(e) => eprintln!("isb serve: incus image cache: {e}"),
+                    }
+                }
+                std::thread::sleep(IMAGE_CACHE_SWEEP);
+            }
+        });
+}
+
 /// The build tools and the registry tools.
 #[expect(
     clippy::too_many_lines,
@@ -154,6 +188,7 @@ pub fn register(r: &mut Registry, ctx: Ctx) -> Result<()> {
         .spawn(move || {
             crate::build::reap_stale_everywhere(&c, &mut |l| eprintln!("isb serve: {l}"));
         });
+    spawn_image_cache_sweep(ctx.client.clone(), ctx.ctl.clone());
     let ctx = Arc::new(ctx);
     let jobs = Arc::new(Jobs::default());
     let ro = json!({"readOnlyHint": true, "openWorldHint": false});
@@ -301,7 +336,7 @@ pub fn register(r: &mut Registry, ctx: Ctx) -> Result<()> {
     r.register(
         Tool::new(
             "registry_gc",
-            "Retention for the whole local registry (platform admins): per repository keep the newest `keep` tags (default 10) and every image a deployed stack runs or would roll back to, delete the rest, and reclaim their storage. dry_run reports only.",
+            "Retention for the whole local registry (platform admins): per repository keep the newest `keep` tags (default 10) and every image a deployed stack runs or would roll back to, delete the rest, and reclaim their storage; also delete incus' cached copies of registry images that no instance uses and no deployed stack runs or would roll back to (the daemon does this hourly too). dry_run reports only.",
             obj(
                 json!({
                     "keep": {"type": "integer", "minimum": 0},
