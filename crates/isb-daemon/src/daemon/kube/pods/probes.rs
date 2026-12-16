@@ -96,8 +96,13 @@ impl Probe {
     fn run(&self, sb: &Sandbox, target: &Target) -> bool {
         let timeout = Duration::from_secs(self.timeout_seconds.into());
         if let Some(argv) = &self.exec {
+            let mut command = Vec::new();
+            if let Some(name) = &target.member {
+                command.extend(["podman".into(), "exec".into(), name.clone()]);
+            }
+            command.extend_from_slice(argv);
             return sb
-                .exec_stream(argv.clone(), target.exec.clone().timeout(timeout))
+                .exec_stream(command, target.exec.clone().timeout(timeout))
                 .and_then(crate::ExecStream::wait)
                 .is_ok_and(|code| code == 0);
         }
@@ -202,6 +207,7 @@ impl Streak {
 // include arbitrary additional interfaces and must not choose a daemon target.
 #[derive(Clone)]
 struct Target {
+    member: Option<String>,
     ip: Option<IpAddr>,
     exec: crate::ExecOptions,
 }
@@ -222,7 +228,11 @@ impl Target {
             exec = exec.user(format!("{uid}:{gid}"));
         }
         exec.cwd = i.config.get("oci.cwd").cloned();
-        Self { ip, exec }
+        Self {
+            ip,
+            exec,
+            member: None,
+        }
     }
 }
 
@@ -241,7 +251,29 @@ fn revision(i: &SandboxInfo) -> String {
 }
 impl Workers {
     pub(super) fn remove(&self, client: &Client, name: &str) {
-        self.0.lock().unwrap().remove(&key(client, name));
+        let id = key(client, name);
+        let prefix = format!("{id}/");
+        self.0
+            .lock()
+            .unwrap()
+            .retain(|k, _| *k != id && !k.starts_with(&prefix));
+    }
+    pub(super) fn member_ready(
+        &self,
+        client: &Client,
+        i: &SandboxInfo,
+        m: &vm::Member,
+        pid: u64,
+    ) -> bool {
+        if m.checks == "null" {
+            return true;
+        }
+        let id = format!("{}/{}", key(client, &i.name), m.name);
+        self.0.lock().unwrap().get(&id).is_some_and(|w| {
+            w.revision == revision(i)
+                && w.pid.load(Ordering::Acquire) == pid
+                && w.ready.load(Ordering::Acquire)
+        })
     }
     pub(super) fn ready(&self, client: &Client, i: &SandboxInfo, pid: u64) -> Option<bool> {
         i.config.get(KEY).filter(|v| *v != "null")?;
@@ -256,11 +288,32 @@ impl Workers {
     // Called with the instance lock held by apply or daemon adoption. A status
     // snapshot can be stale and must never start, replace or cancel probes.
     pub(super) fn observe(&self, client: &Client, i: &SandboxInfo) -> Result<()> {
+        if i.config.contains_key(vm::KEY) {
+            for m in vm::members(i)? {
+                if m.checks != "null" {
+                    self.schedule(client, i, &m.checks, Some(m.name))?;
+                }
+            }
+            return Ok(());
+        }
         let Some(raw) = i.config.get(KEY).filter(|v| *v != "null") else {
             self.remove(client, &i.name);
             return Ok(());
         };
-        let id = key(client, &i.name);
+        self.schedule(client, i, raw, None)
+    }
+    fn schedule(
+        &self,
+        client: &Client,
+        i: &SandboxInfo,
+        raw: &str,
+        member: Option<String>,
+    ) -> Result<()> {
+        let mut id = key(client, &i.name);
+        if let Some(m) = &member {
+            id.push('/');
+            id.push_str(m);
+        }
         let rev = revision(i);
         if self
             .0
@@ -280,7 +333,8 @@ impl Workers {
             ready: AtomicBool::new(ready),
             pid: 0.into(),
         });
-        let target = Target::new(i);
+        let mut target = Target::new(i);
+        target.member = member;
         let weak = Arc::downgrade(&w);
         let sb = Sandbox::get(client, &i.name)?;
         std::thread::Builder::new()
@@ -292,6 +346,12 @@ impl Workers {
 }
 
 // Use the Incus process ID to discard results from a previous container start.
+fn process_id(sb: &Sandbox, target: &Target) -> Result<u64> {
+    if let Some(name) = &target.member {
+        return vm::process(sb, name);
+    }
+    state(sb).map(|s| pid(&s))
+}
 fn state(sb: &Sandbox) -> Result<Value> {
     sb.client().get(&format!("{}/state", path(sb.name())))
 }
@@ -327,8 +387,10 @@ fn poll(
     let mut next = Instant::now() + Duration::from_secs(p.initial_delay_seconds.into());
     while wait(w, next) {
         next = Instant::now() + Duration::from_secs(p.period_seconds.into());
-        let Ok(current) = state(sb) else { continue };
-        if pid(&current) != process {
+        let Ok(current) = process_id(sb, target) else {
+            continue;
+        };
+        if current != process {
             return false;
         }
         let Some(ok) = streak.record(p, p.run(sb, target)) else {
@@ -349,16 +411,28 @@ fn poll(
     false
 }
 
-fn restart(w: &Weak<Worker>, sb: &Sandbox, process: u64, restart: bool) -> Result<()> {
+fn restart(
+    w: &Weak<Worker>,
+    sb: &Sandbox,
+    process: u64,
+    restart: bool,
+    target: &Target,
+) -> Result<()> {
     let _lock = lock(sb.client(), sb.name())?;
     let Some(worker) = w.upgrade() else {
         return Ok(());
     };
-    if revision(&sb.info()?) != worker.revision || pid(&state(sb)?) != process {
+    if revision(&sb.info()?) != worker.revision || process_id(sb, target)? != process {
         return Ok(());
     }
     worker.ready.store(false, Ordering::Release);
     worker.pid.store(0, Ordering::Release);
+    if let Some(name) = &target.member {
+        if !sb.exec(["podman", "kill", name])?.success() {
+            return Err(Error::invalid("podman kill failed"));
+        }
+        return Ok(());
+    }
     sb.stop(true, Duration::ZERO)?;
     if restart {
         sb.start()?;
@@ -369,7 +443,7 @@ fn restart(w: &Weak<Worker>, sb: &Sandbox, process: u64, restart: bool) -> Resul
 fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks, target: &Target) {
     let mut last = 0;
     while w.strong_count() > 0 {
-        let process = state(sb).map(|s| pid(&s)).unwrap_or(0);
+        let process = process_id(sb, target).unwrap_or(0);
         if process == 0 || process == last {
             std::thread::sleep(Duration::from_secs(5));
             continue;
@@ -397,7 +471,7 @@ fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks, target: &Targe
             let Some(p) = &checks.liveness else { continue };
             poll(w, sb, process, p, Role::Liveness, target);
         }
-        if let Err(e) = restart(w, sb, process, checks.restart) {
+        if let Err(e) = restart(w, sb, process, checks.restart, target) {
             eprintln!("pod {} probe restart failed: {e}", sb.name());
         }
         last = 0;
@@ -422,7 +496,9 @@ pub(super) fn adopt(workers: &Arc<Workers>, base: Client) {
             };
             let client = crate::org::client(&base, &org);
             let i = SandboxInfo::from_api(raw);
-            if !is_pod(&i.config) || !i.config.contains_key(KEY) {
+            if !is_pod(&i.config)
+                || (!i.config.contains_key(KEY) && !i.config.contains_key(vm::KEY))
+            {
                 continue;
             }
             let Ok(_lock) = lock(&client, &i.name) else {
