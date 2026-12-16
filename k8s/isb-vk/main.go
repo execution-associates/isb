@@ -67,7 +67,7 @@ func run(ctx context.Context) error {
 		cfg.Handler = mux
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
-		return nil
+		return p.services.start(ctx, cfg.Client, p.client)
 	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error { p.events = cfg.EventRecorder; return nil }),
 		nodeutil.AttachProviderRoutes(mux), nodeutil.WithTLSConfig(nodeutil.WithKeyPairFromPath(*cert, *key), nodeutil.WithCAFromPath(*ca), func(cfg *tls.Config) error {
 			cfg.VerifyConnection = func(state tls.ConnectionState) error {
