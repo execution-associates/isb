@@ -550,8 +550,8 @@ notes, and add one line to the K8s log when you stop.
 
 - Builds and tests (cargo, go) run in an isb sandbox (`dev-base`, the
   worktree bound in, never `$HOME` or the incus socket).
-- End-to-end runs go to the isb-test box (see Verification hosts), in an org
-  named `k8s-test`.
+- End-to-end runs go to the preview VM (`isb.yaml`, `mise run preview`),
+  which runs its own isb, in an org named `k8s-test`. isb-test is offline.
 - Nothing touches titan's own isb, its orgs or its stacks.
 
 ### Phase 0: spike
@@ -589,7 +589,7 @@ notes, and add one line to the K8s log when you stop.
   Gap found in K0.2: incus exposes no exit code for a stopped instance, so a
   finished pod reports `Unknown` with `exit_code` 0. Job and CronJob status
   depend on it; fix in phase 1.
-- [ ] K0.5 End to end on isb-test (after K0.2 to K0.4 are merged): deploy
+- [~] (astra-k0.5) K0.5 End to end in the preview VM (after K0.2 to K0.4 are merged): deploy
   K0.3 plus isb-vk in org `k8s-test`. Then: an nginx Deployment scales from
   1 to 3 and rolls to a new image; `kubectl logs` and `kubectl exec` work;
   deleting the Deployment removes its instances. Record timings (pod create
