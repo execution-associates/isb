@@ -286,7 +286,6 @@ Caddy. Kubernetes TLS Secrets are ignored with a warning event.
   container runtime socket.
 - Multi-node semantics: topology spread and anti-affinity across nodes
   have one node to choose from.
-- NetworkPolicy, at first. Later it could map onto the org's incus ACL.
 
 The virtual node is **not tainted**. A taint would make every stock chart
 need a toleration, which defeats the point.
@@ -385,3 +384,37 @@ started init stages in order with `name` (container), `instance`, `phase`,
 While `initializing` is true the row identifies the latest init instance,
 has no app IP, is unready and Pending (Failed on terminal failure). After
 success the app row includes the completed history.
+
+### NetworkPolicy and `pod_acl_set` (member)
+
+`{pods: [{namespace, name, uid, ingress, egress}]}` replaces the caller's
+pod ACLs in this org. Returns `{owner}`. Each direction is `{isolated: bool,
+rules: [{peers: [IPv4 or CIDR, ...], protocol?, port?, end_port?}, ...]}`.
+Rules are additive. Peers are sources for ingress and destinations for egress.
+Use `0.0.0.0/0` for any IPv4 peer. A rule requires at least one peer. Omit
+protocol for any protocol or use TCP or UDP with an optional destination
+port (1–65535) and inclusive end_port. An isolated direction with no rules
+denies new connections except for infrastructure below. Omit an unselected
+pod to clear its ACL. The daemon skips missing pods, other owners and stale
+UIDs. The node watches Pods, Namespaces and NetworkPolicies, resolves named
+ports against destination pods, subtracts ipBlock exceptions and retries
+full snapshots, including after pod or infrastructure replacement.
+
+Requires Incus `network_bridge_acl_devices` and a native nftables bridge.
+`features.networks=false` means the restricted org project uses the default
+network project. ACL names include a hash of the project and instance. Only
+the pod NIC on the org bridge gets the ACL. The org boundary ACL and
+`restricted.networks.access` stay in force. Bridge NICs lack OVN ACL groups
+and `@internal`/`@external` subjects. Incus admits established flows before
+ACL checks. Selectors depend on trusted source addresses on the shared
+bridge. Policy is eventually consistent during startup and IP reuse.
+
+The host gateway (probes, host proxies), the `vk/node` replica (port-forward)
+and `k8s/vip` replica are trusted ingress sources. Exec and logs use Incus.
+Egress allows DNS to bridge dnsmasq. ClusterIP clients connect to the VIP
+and Service port, so egress must allow that address and port. The TCP
+balancer opens a separate backend connection from its replica IP. Backend
+ingress policy therefore **cannot restrict clients through ClusterIP**, also
+including Ingress and LoadBalancer routes through it. Use direct pod IPs or
+headless DNS to enforce client selectors on both ends. Only IPv4 is covered.
+SCTP-specific grants cannot be represented and grant nothing.
