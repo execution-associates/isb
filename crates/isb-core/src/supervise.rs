@@ -752,6 +752,27 @@ mod tests {
     }
 
     #[test]
+    fn oci_secrets_only_need_the_target_tree() {
+        use crate::client::fake::{Route, serve};
+
+        // No exec endpoint, writable /var, or systemd restore script.
+        let (_dir, client) = serve(vec![Route {
+            prefix: "POST /1.0/instances/node/files?path=%2Frun",
+            status: 200,
+            body: serde_json::Value::Null,
+        }]);
+        let values = BTreeMap::from([("token".into(), b"test".to_vec())]);
+        for image in [
+            "registry:node:latest",
+            "oci:gcr.io/distroless/static-debian13:nonroot",
+        ] {
+            let s = spec(&format!("image: {image}\nuser: '65532'\nsecrets: [token]"));
+            let pushed = push_secret_files(&client, "node", &s, &values).unwrap();
+            assert!(pushed.missing);
+        }
+    }
+
+    #[test]
     fn supervised_services_are_read_back_from_their_unit_files() {
         let ls = "/etc/systemd/system/isb-web.service\n/etc/systemd/system/isb-api-v2.service\n\n/etc/systemd/system/isb-.service\n";
         assert_eq!(services_of(ls), ["api-v2", "web"]);
