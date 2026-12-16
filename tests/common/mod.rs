@@ -25,6 +25,11 @@ pub fn image() -> String {
 /// use also sweeps the orgs of test processes that are gone
 /// ([`sweep_test_orgs`]). Set `ISB_TEST_SKIP_SWEEP` to leave other runs alone.
 pub fn test_org() -> isb::org::OrgId {
+    create_test_org(true)
+}
+
+/// Pass false for a standalone run confined to its own org.
+pub fn create_test_org(sweep: bool) -> isb::org::OrgId {
     static ORG: std::sync::OnceLock<isb::org::OrgId> = std::sync::OnceLock::new();
     ORG.get_or_init(|| {
         let pid = std::process::id();
@@ -37,7 +42,7 @@ pub fn test_org() -> isb::org::OrgId {
         // rather than leaving a half-made org behind.
         let mut created = CREATED.lock().unwrap_or_else(|e| e.into_inner());
         let base = org_setup_client();
-        if std::env::var_os("ISB_TEST_SKIP_SWEEP").is_none() {
+        if sweep && std::env::var_os("ISB_TEST_SKIP_SWEEP").is_none() {
             sweep_test_orgs(&base);
         }
         isb::org::ensure(&base, &org, &isb::org::OrgOptions::default(), &mut |l| {

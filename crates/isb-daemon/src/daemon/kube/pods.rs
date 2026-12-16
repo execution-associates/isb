@@ -1,6 +1,7 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
 mod probes;
+mod vip;
 use probes::Workers;
 
 use super::*;
@@ -906,6 +907,7 @@ fn call(
             }
             apply(workers, base, audit, &org, c, args(a)?)
         }
+        "service_vip_set" => vip::set(base, &client, &org, c, args(a)?),
         "pod_dns_set" => dns_set(&client, &org, c, args(a)?),
         "pod_delete" => delete(workers, &client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
@@ -950,6 +952,11 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
                 json!({"name":string,"namespace":string,"uid":string,"spec":spec}),
                 &["name", "namespace", "uid", "spec"],
             ),
+        ),
+        (
+            "service_vip_set",
+            "Replace the org Kubernetes TCP Service routes. Omit a Service to remove it.",
+            vip::schema(),
         ),
         (
             "pod_dns_set",

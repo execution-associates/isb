@@ -47,6 +47,7 @@ pub(super) const SECRET_READS: &[&str] = &["instance_file_read"];
 pub(super) const WRITES: &[&str] = &[
     "pod_apply",
     "pod_dns_set",
+    "service_vip_set",
     "pod_delete",
     "app_exec",
     "stack_exec",
