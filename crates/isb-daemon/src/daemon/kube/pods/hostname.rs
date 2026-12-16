@@ -63,7 +63,7 @@ pub(super) fn install_init(
     files::make_parents(client, name, INIT, 0, 0)?;
     client.push_file(name, INIT, supervise::POD_INIT, 0, 0, 0o555)?;
     client.push_file(name, RECORD, b"", id("oci.uid"), id("oci.gid"), 0o600)?;
-    // Only the static supervisor needs root in the guest UTS namespace.
+    // The static supervisor prepares /dev/termination-log and optional UTS identity.
     // Keep the OCI gid and drop to the image or requested uid before exec.
     let mut patch = Map::new();
     let mut prefix = String::new();
@@ -80,14 +80,14 @@ pub(super) fn install_init(
             "127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n{ip} {names}\n"
         );
         client.push_file(name, HOSTS, hosts.as_bytes(), 0, 0, 0o644)?;
-        let uid = id("oci.uid");
-        patch.insert(APP_UID.into(), uid.to_string());
-        patch.insert("oci.uid".into(), "0".into());
-        prefix = format!("--hostname {fqdn} {uid} ");
+        prefix = format!("--hostname {fqdn} ");
     }
+    let uid = id("oci.uid");
+    patch.insert(APP_UID.into(), uid.to_string());
+    patch.insert("oci.uid".into(), "0".into());
     patch.insert(
         "oci.entrypoint".into(),
-        format!("{INIT} {prefix}{policy} {command}{args}"),
+        format!("{INIT} {prefix}--uid {uid} {policy} {command}{args}"),
     );
     client.mutate(
         "PATCH",

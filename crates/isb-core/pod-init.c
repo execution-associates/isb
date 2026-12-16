@@ -17,7 +17,7 @@ static volatile sig_atomic_t child, stopping;
 
 // Incus names the UTS namespace after the instance. Set the short
 // hostname before the app starts, then drop to its configured uid.
-static int identity(const char *fqdn, const char *user) {
+static int identity(const char *fqdn) {
     char host[64];
     size_t len = strcspn(fqdn, ".");
     if (!len || len >= sizeof host)
@@ -34,10 +34,25 @@ static int identity(const char *fqdn, const char *user) {
         perror("pod-init: mount hosts");
         return -1;
     }
+    return 0;
+}
+
+// Incus mounts a fresh /dev at boot. Prepare Kubernetes' default message
+// file before dropping privileges, without following an existing path.
+static int prepare_user(const char *user) {
     char *end;
     unsigned long uid = strtoul(user, &end, 10);
     if (!*user || *end || uid >= UINT_MAX)
         return -1;
+    int fd = open("/dev/termination-log", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) {
+        if (errno != EEXIST)
+            return -1;
+    } else {
+        if (fchown(fd, (uid_t)uid, (gid_t)-1))
+            return -1;
+        close(fd);
+    }
     return setuid((uid_t)uid);
 }
 
@@ -60,16 +75,21 @@ static void record(int fd, unsigned restarts, int code) {
 }
 
 int main(int argc, char **argv) {
-    if (argc >= 6 && !strcmp(argv[1], "--hostname")) {
-        if (identity(argv[2], argv[3])) {
+    if (argc >= 7 && !strcmp(argv[1], "--hostname")) {
+        if (identity(argv[2])) {
             perror("pod-init: guest identity");
             return 125;
         }
-        argv += 3;
-        argc -= 3;
+        argv += 2;
+        argc -= 2;
     }
-    if (argc < 3)
+    if (argc < 5 || strcmp(argv[1], "--uid"))
         return 125;
+    if (prepare_user(argv[2])) {
+        perror("pod-init: prepare user");
+        return 125;
+    }
+    argv += 2;
     int fd = open("/etc/isb/pod-status", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         perror("pod-init: open status");

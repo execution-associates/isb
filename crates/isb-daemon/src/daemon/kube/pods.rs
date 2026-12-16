@@ -510,7 +510,7 @@ fn apply_stage(
         }
         // The pre-start hook installed the supervisor around this exact argv.
         desired.config.remove("oci.entrypoint");
-        if host.is_some() {
+        if i.config.contains_key(hostname::APP_UID) {
             desired.config.remove("oci.uid");
         }
         // A completed job stays completed across identical applies.
