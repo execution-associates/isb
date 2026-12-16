@@ -276,13 +276,17 @@ kept on the instance as `user.isb.expires_at` and `user.isb.idle_timeout`:
 30 days from now) or changes the idle timeout; its creator (the `isb.owner`
 the caller would get) or the org's admins may. `sandbox_list`
 (`isb sandbox ls`) shows each instance's kind (`sandbox`, `replica`,
-`build`), creator, age, expiry, idle timeout, last activity, limits and use,
+`build`, `pod`), creator, age, expiry, idle timeout, last activity, limits and use,
 and whether the caller made it (`mine`).
+
+A Kubernetes pod runs as one OCI instance in the org project and counts
+against its quota. The [pod tools](../reference/mcp-tools.md#pods) manage
+its lifecycle. Pods have no sandbox expiry or idle timeout. The stack
+controller skips them.
 
 **The reaper** in the daemon checks every minute, in every incus project,
 and deletes a sandbox past either deadline, recording `sandbox.reaped` in
-the history with the reason. It only takes instances that carry isb's
-deadlines and are neither a stack replica nor a build, re-reads each before
-deleting it, and skips one with a terminal open. Idle timeouts are only set
+the history with the reason. It skips replicas, builds and pods. It checks
+each sandbox's deadlines again before deleting it and skips one with a terminal open. Idle timeouts are only set
 through the daemon, which sees the exec and terminals that count as use;
 `isb create` and `isb up` set an expiry alone.
