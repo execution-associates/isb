@@ -33,3 +33,17 @@ with the same SSH destination. Use `kubectl` in the first terminal.
 
 A client in the same org can use `https://k3s.k8s:6443` as the kubeconfig's
 `server`. The certificate includes that service name.
+
+## Check a registered virtual kubelet
+
+Run `examples/k8s/smoke.sh` with Bash and GNU `date` on the isolated isb
+host that runs `k8s-test`. It requires the `k8s` stack above and a Ready
+node named `isb`. The test creates a uniquely named nginx Deployment in
+`default`, scales it from one to three replicas, rolls from 1.27 to 1.28,
+checks logs and exec, and deletes the Deployment. At each step it compares
+pod names and IPs with `isb --org k8s-test instance ls --kind pod`.
+
+Timings use Kubernetes `creationTimestamp` and the Ready condition's
+`lastTransitionTime`, at one-second resolution. For these pods without
+probes, isb-vk reports Ready and Running in the same status update. This
+includes scheduling, image pulls and the provider's polling delay.
