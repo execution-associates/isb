@@ -96,14 +96,53 @@ The stack reads four org secrets, all external:
 | `vk-key` | the private key for the node's serving certificate |
 
 isb-vk talks to isb serve at the org bridge's gateway
-(`ISB_URL=http://10.11.12.1:8481` in the preview VM). Only the API
-server's kubelet client certificate is accepted on port 10250; K3s signs it
-with CN `system:apiserver`.
+(`ISB_URL=http://10.11.12.1:8481` in the preview VM). On port 10250 the
+API server presents a K3s-signed client certificate with CN
+`system:apiserver`. All streaming routes require this certificate.
+Bearer clients can only GET `/metrics/resource` or `/stats/summary`.
+isb-vk checks the token with TokenReview and asks SubjectAccessReview for
+`get` on `nodes/metrics` or `nodes/stats`, respectively, on node `isb`.
 
 The serving certificate must name the node instance's address, which is
 known only once the replica is up. So the node starts, waits for
 `/tmp/node.crt`, and `sign-node-cert.sh` signs one with K3s's server CA and
 hands it over. Run that script after every deploy of `vk`.
+
+## Resource metrics and autoscaling
+
+K3s runs with its bundled metrics-server disabled. The example `vk-config`
+admin identity can already create reviews. For a dedicated user, apply
+`examples/k8s/isb-vk-rbac.yaml` and bind the `isb-vk-reviews` ClusterRole to
+that user in addition to its existing permissions.
+
+Install the upstream chart against this cluster. Its ServiceAccount gets
+`get nodes/metrics` from the chart. The projected CA verifies the kubelet
+certificate signed by `sign-node-cert.sh` for the node's InternalIP.
+The chart generates a self-signed certificate for its own HTTPS listener.
+isb verifies HTTPS probe certificates, so these values check that listener
+with TCP probes. They check connectivity only.
+
+```sh
+helm upgrade --install metrics-server metrics-server \
+  --repo https://kubernetes-sigs.github.io/metrics-server/ \
+  --namespace kube-system -f - <<'YAML'
+args:
+  - --kubelet-certificate-authority=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+livenessProbe:
+  httpGet: null
+  tcpSocket: {port: https}
+readinessProbe:
+  httpGet: null
+  tcpSocket: {port: https}
+YAML
+```
+
+After two 15-second scrapes, check `kubectl top node isb` and
+`kubectl top pods -A --containers`. Set CPU or memory requests on the
+workload before using an HPA with a utilization target. The node reports
+usage for the owning token's running app instances. The single app
+container and its pod share counters, including the instance supervisor.
+Incus memory usage approximates the working set. Init stages are excluded.
 
 ## Persistent volumes
 

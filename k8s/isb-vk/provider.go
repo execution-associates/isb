@@ -13,6 +13,7 @@ import (
 )
 
 type provider struct {
+	tmetrics nodeMetrics
 	services services
 	client
 	events record.EventRecorder
