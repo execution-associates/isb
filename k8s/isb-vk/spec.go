@@ -27,6 +27,8 @@ func imageRef(image string) string {
 }
 
 type spec struct {
+	Files      []podFile         `json:"files,omitempty"`
+	Dirs       []podDir          `json:"dirs,omitempty"`
 	Image      string            `json:"image"`
 	Entrypoint []string          `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command,omitempty"`
@@ -49,16 +51,10 @@ func translate(pod *v1.Pod) (spec, error) {
 	case p.HostNetwork || p.HostPID || p.HostIPC:
 		return spec{}, errors.New("isb does not support hostNetwork, hostPID or hostIPC")
 	}
-	for _, vol := range p.Volumes {
-		// Kubernetes injects this projection into ordinary pods. Token projection is phase 1.
-		if vol.Projected == nil || !strings.HasPrefix(vol.Name, "kube-api-access-") {
-			return spec{}, fmt.Errorf("isb does not support volume %q (including hostPath)", vol.Name)
-		}
+	if err := validateVolumes(pod); err != nil {
+		return spec{}, err
 	}
 	c := p.Containers[0]
-	if len(c.EnvFrom) > 0 {
-		return spec{}, errors.New("isb does not support envFrom")
-	}
 	if c.LivenessProbe != nil || c.ReadinessProbe != nil || c.StartupProbe != nil {
 		return spec{}, errors.New("isb does not support Kubernetes probes")
 	}
@@ -79,10 +75,16 @@ func translate(pod *v1.Pod) (spec, error) {
 		s.User = strconv.FormatInt(*uid, 10)
 	}
 	for _, e := range c.Env {
-		if e.ValueFrom != nil {
-			return spec{}, fmt.Errorf("isb does not support valueFrom for %s", e.Name)
+		if r := e.ValueFrom; r != nil {
+			if r.ConfigMapKeyRef == nil && r.SecretKeyRef == nil && r.FieldRef == nil {
+				return spec{}, errors.New("unsupported valueFrom source")
+			}
+			if r.FieldRef != nil {
+				if _, err := field(pod, r.FieldRef.FieldPath); err != nil {
+					return spec{}, err
+				}
+			}
 		}
-		s.Env[e.Name] = e.Value
 	}
 	// Quantity.Value rounds up to the whole CPUs that isb allocates.
 	if cpu := c.Resources.Limits.Cpu(); cpu.Sign() > 0 {

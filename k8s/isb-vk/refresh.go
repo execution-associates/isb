@@ -1,0 +1,153 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/virtual-kubelet/virtual-kubelet/node"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/keymutex"
+)
+
+// Informers only enqueue work. Serialize each refresh with pod updates and
+// deletion so a delayed token renewal cannot recreate a deleted instance.
+type volumeManager struct {
+	sources
+	locks  keymutex.KeyMutex
+	queue  workqueue.TypedRateLimitingInterface[types.NamespacedName]
+	active sync.Map // NamespacedName -> *mountedPod
+}
+
+type mountedPod struct {
+	projection
+	current spec // freeze process environment while updating files
+}
+
+func (p *provider) watchVolumes(ctx context.Context, cfg *node.PodControllerConfig) error {
+	m := &p.volumes
+	m.configs = cfg.ConfigMapInformer.Lister()
+	m.secrets = cfg.SecretInformer.Lister()
+	m.locks = keymutex.NewHashed(256)
+	m.queue = workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[types.NamespacedName]())
+	context.AfterFunc(ctx, m.queue.ShutDown)
+	for secret, informer := range map[bool]cache.SharedIndexInformer{false: cfg.ConfigMapInformer.Informer(), true: cfg.SecretInformer.Informer()} {
+		changed := func(obj any) {
+			key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
+			if err != nil {
+				return
+			}
+			ns, name, err := cache.SplitMetaNamespaceKey(key)
+			if err != nil {
+				return
+			}
+			m.active.Range(func(k, value any) bool {
+				pod := value.(*mountedPod).pod
+				if pod.Namespace == ns && references(pod, secret, name) {
+					m.queue.Add(k.(types.NamespacedName))
+				}
+				return true
+			})
+		}
+		if _, err := informer.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: changed, DeleteFunc: changed, UpdateFunc: func(_, obj any) { changed(obj) }}); err != nil {
+			return err
+		}
+	}
+	go func() {
+		for {
+			key, done := m.queue.Get()
+			if done {
+				return
+			}
+			if err := p.refresh(ctx, key); err != nil {
+				m.queue.AddRateLimited(key)
+			} else {
+				m.queue.Forget(key)
+			}
+			m.queue.Done(key)
+		}
+	}()
+	return nil
+}
+
+func references(p *v1.Pod, secret bool, name string) bool {
+	for _, vol := range p.Spec.Volumes {
+		list, _, _ := projected(vol)
+		for _, r := range list {
+			if secret && r.Secret != nil && r.Secret.Name == name || !secret && r.ConfigMap != nil && r.ConfigMap.Name == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *volumeManager) lock(key types.NamespacedName) func() {
+	if m.locks == nil {
+		return func() {}
+	}
+	m.locks.LockKey(key.String())
+	return func() { _ = m.locks.UnlockKey(key.String()) }
+}
+
+func (p *provider) applySpec(ctx context.Context, pod *v1.Pod, s spec) error {
+	args := map[string]any{"name": pod.Name, "namespace": pod.Namespace, "uid": pod.UID, "spec": s}
+	err := p.call(ctx, "pod_apply", args, nil)
+	if err != nil && (len(s.Files) > 0 || len(s.Env) > 0) {
+		return errors.New("pod_apply failed for pod with files or environment")
+	}
+	return err
+}
+
+func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.Pod, s spec) error {
+	m := &p.volumes
+	if err := m.resolveEnv(pod, s.Env); err != nil {
+		return err
+	}
+	if len(pod.Spec.Containers[0].VolumeMounts) == 0 {
+		return p.applySpec(ctx, pod, s)
+	}
+	state := &mountedPod{projection: projection{sources: m.sources, pod: pod.DeepCopy(), tokens: map[tokenKey]token{}}}
+	if err := state.render(ctx, &s); err != nil {
+		return err
+	}
+	if err := p.applySpec(ctx, pod, s); err != nil {
+		return err
+	}
+	state.current = s
+	m.active.Store(key, state)
+	// Close the race with a source edit during the initial image pull.
+	if m.queue != nil {
+		m.queue.Add(key)
+	}
+	return nil
+}
+
+func (p *provider) refresh(ctx context.Context, key types.NamespacedName) error {
+	m := &p.volumes
+	defer m.lock(key)()
+	value, ok := m.active.Load(key)
+	if !ok {
+		return nil
+	}
+	state := value.(*mountedPod)
+	next := state.current
+	if err := state.render(ctx, &next); err != nil {
+		return err
+	}
+	if !slices.Equal(next.Files, state.current.Files) {
+		if err := p.applySpec(ctx, state.pod, next); err != nil {
+			return err
+		}
+		state.current = next
+	}
+	for _, t := range state.tokens {
+		m.queue.AddAfter(key, time.Until(t.refresh))
+	}
+	return nil
+}

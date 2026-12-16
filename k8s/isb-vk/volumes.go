@@ -205,3 +205,155 @@ func (v *projection) request(ctx context.Context, t *v1.ServiceAccountTokenProje
 	v.tokens[key] = token{result.Status.Token, now.Add(lifetime * 4 / 5)}
 	return result.Status.Token, nil
 }
+
+// Normalize direct and projected sources so they share key and mode rules.
+func projected(vol v1.Volume) ([]v1.VolumeProjection, *int32, error) {
+	switch {
+	case vol.ConfigMap != nil:
+		c := vol.ConfigMap
+		return []v1.VolumeProjection{{ConfigMap: &v1.ConfigMapProjection{LocalObjectReference: c.LocalObjectReference, Items: c.Items, Optional: c.Optional}}}, c.DefaultMode, nil
+	case vol.Secret != nil:
+		s := vol.Secret
+		return []v1.VolumeProjection{{Secret: &v1.SecretProjection{LocalObjectReference: v1.LocalObjectReference{Name: s.SecretName}, Items: s.Items, Optional: s.Optional}}}, s.DefaultMode, nil
+	case vol.Projected != nil:
+		return vol.Projected.Sources, vol.Projected.DefaultMode, nil
+	case vol.EmptyDir != nil:
+		return nil, nil, nil
+	default:
+		return nil, nil, fmt.Errorf("isb does not support volume %q (including hostPath)", vol.Name)
+	}
+}
+
+func validateVolumes(p *v1.Pod) error {
+	for _, vol := range p.Spec.Volumes {
+		list, _, err := projected(vol)
+		if err != nil {
+			return err
+		}
+		for _, item := range list {
+			switch {
+			case item.ConfigMap != nil, item.Secret != nil, item.ServiceAccountToken != nil:
+			case item.DownwardAPI != nil:
+				for _, f := range item.DownwardAPI.Items {
+					if f.FieldRef == nil {
+						return errors.New("unsupported downwardAPI resourceFieldRef")
+					}
+					if _, err := field(p, f.FieldRef.FieldPath); err != nil {
+						return err
+					}
+				}
+			default:
+				return fmt.Errorf("unsupported projection in volume %q", vol.Name)
+			}
+		}
+	}
+	for _, m := range p.Spec.Containers[0].VolumeMounts {
+		if m.SubPath != "" || m.SubPathExpr != "" || !path.IsAbs(m.MountPath) || path.Clean(m.MountPath) == "/" {
+			return fmt.Errorf("unsupported mount for volume %q", m.Name)
+		}
+	}
+	return nil
+}
+
+func (v *projection) render(ctx context.Context, s *spec) error {
+	v.files = map[string]podFile{}
+	s.Files = nil
+	s.Dirs = nil
+	for _, m := range v.pod.Spec.Containers[0].VolumeMounts {
+		for _, vol := range v.pod.Spec.Volumes {
+			if vol.Name != m.Name {
+				continue
+			}
+			list, mode, err := projected(vol)
+			if err != nil {
+				return err
+			}
+			dir := podDir{path.Clean(m.MountPath), 0755}
+			if vol.EmptyDir != nil {
+				dir.Mode = 0777
+			}
+			s.Dirs = append(s.Dirs, dir)
+			for _, item := range list {
+				if err := v.write(ctx, dir.Path, mode, item); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(v.files)) {
+		s.Files = append(s.Files, v.files[k])
+	}
+	return nil
+}
+
+func (v *projection) write(ctx context.Context, root string, def *int32, item v1.VolumeProjection) error {
+	add := func(name, value string, override *int32) error {
+		if name == "" || path.IsAbs(name) || path.Clean(name) == "." || slices.Contains(strings.Split(name, "/"), "..") {
+			return errors.New("invalid projected file path")
+		}
+		mode := int32(0644)
+		if def != nil {
+			mode = *def
+		}
+		if override != nil {
+			mode = *override
+		}
+		dest := path.Join(root, name)
+		v.files[dest] = podFile{podDir{dest, mode}, base64.StdEncoding.EncodeToString([]byte(value))}
+		return nil
+	}
+	if t := item.ServiceAccountToken; t != nil {
+		value, err := v.request(ctx, t)
+		if err != nil {
+			return err
+		}
+		return add(t.Path, value, nil)
+	}
+	if d := item.DownwardAPI; d != nil {
+		for _, f := range d.Items {
+			value, err := field(v.pod, f.FieldRef.FieldPath)
+			if err != nil {
+				return err
+			}
+			if err = add(f.Path, value, f.Mode); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	var key sourceKey
+	var items []v1.KeyToPath
+	var opt *bool
+	if r := item.ConfigMap; r != nil {
+		key.name, items, opt = r.Name, r.Items, r.Optional
+	} else if r := item.Secret; r != nil {
+		key, items, opt = sourceKey{true, r.Name}, r.Items, r.Optional
+	} else {
+		return errors.New("unsupported volume projection")
+	}
+	data, err := v.data(v.pod.Namespace, key, opt, true)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		for k, value := range data {
+			if err := add(k, value, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, f := range items {
+		value, ok := data[f.Key]
+		if !ok {
+			if optional(opt) {
+				continue
+			}
+			return fmt.Errorf("missing key %q in %q", f.Key, key.name)
+		}
+		if err := add(f.Path, value, f.Mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}

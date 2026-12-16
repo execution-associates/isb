@@ -13,6 +13,7 @@ import (
 )
 
 type provider struct {
+	volumes volumeManager
 	client
 	events record.EventRecorder
 	// pod_status omits the original spec. Keep immutable snapshots for VK's
@@ -24,6 +25,7 @@ type provider struct {
 func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 	copy := pod.DeepCopy()
 	key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+	defer p.volumes.lock(key)()
 	// The synchronous VK adapter fails a pod on NotFound after one minute.
 	// A cold image pull can take longer. Keep the unconfirmed spec out of
 	// GetPod so a failed apply is still retried.
@@ -31,11 +33,11 @@ func (p *provider) CreatePod(ctx context.Context, pod *v1.Pod) error {
 	defer p.creating.CompareAndDelete(key, copy)
 	s, err := translate(pod)
 	if err != nil {
+		p.volumes.active.Delete(key)
 		copy.Status = v1.PodStatus{Phase: v1.PodFailed, Reason: "UnsupportedPod", Message: err.Error()}
 		p.events.Event(pod, v1.EventTypeWarning, copy.Status.Reason, copy.Status.Message)
 	} else {
-		args := map[string]any{"name": pod.Name, "namespace": pod.Namespace, "uid": pod.UID, "spec": s}
-		if err = p.call(ctx, "pod_apply", args, nil); err != nil {
+		if err = p.mount(ctx, key, pod, s); err != nil {
 			return err
 		}
 	}
@@ -73,10 +75,12 @@ func (p *provider) GetPods(ctx context.Context) ([]*v1.Pod, error) {
 
 func (p *provider) DeletePod(ctx context.Context, pod *v1.Pod) error {
 	key := types.NamespacedName{Namespace: pod.Namespace, Name: pod.Name}
+	defer p.volumes.lock(key)()
 	snapshot, ok := p.applied.Load(key)
 	if ok && snapshot.(*v1.Pod).UID != pod.UID {
 		return nil
 	}
+	p.volumes.active.Delete(key)
 	// Delete and logs have no namespace field. Use the exact instance name
 	// returned for this UID, including any truncation and hash applied by isb.
 	row, err := p.lookup(ctx, pod)
