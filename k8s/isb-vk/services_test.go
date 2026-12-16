@@ -48,7 +48,7 @@ func TestServiceRecordsAndLinks(t *testing.T) {
 		t.Fatalf("explicit env: %v %v", got.Env, err)
 	}
 	pod.Spec.EnableServiceLinks = new(false)
-	if env := s.env(pod); env["MY_DB_PORT"] != "" || env["KUBERNETES_SERVICE_PORT"] != "6443" {
+	if env := s.env(pod); len(env) != 2 || env["KUBERNETES_SERVICE_PORT"] != "6443" {
 		t.Fatal(env)
 	}
 	pod.Spec.EnableServiceLinks = nil

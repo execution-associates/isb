@@ -120,7 +120,8 @@ whole CPUs and decimal bytes respectively.
 **`pod_dns_set`** (member). `{owner?, records}` replaces the caller’s entire
 set of `cluster.local` records. `records` maps each FQDN to an array of IP
 addresses. An empty map clears the set. `owner` defaults to the pod caller
-identity. Only org admins may specify another identity. Returns `{owner}`.
+identity. Only org admins may specify another identity. A name held by
+another owner must be released before it can be claimed. Returns `{owner}`.
 
 **`pod_delete`** (member). `{name, namespace?, grace_seconds?}`. Sends
 SIGTERM, waits up to `grace_seconds` (default 30), then deletes the instance. Deleting a missing pod is
@@ -182,9 +183,12 @@ Interim option: every Service behaves as headless, so DNS returns the
 endpoint IPs. Most charts address Services by name, so this works until
 something connects to `spec.clusterIP` directly.
 
-**Service env vars.** isb-vk injects `<SVC>_SERVICE_HOST` and `_PORT`
-(`enableServiceLinks`) and `KUBERNETES_SERVICE_HOST`, pointing at the K3s
-server.
+**Service env vars.** `KUBERNETES_SERVICE_HOST` and `KUBERNETES_SERVICE_PORT`
+use the ready `default/kubernetes` endpoint and its API port. Unless
+`enableServiceLinks` is false, isb-vk also injects Docker-style links for
+Services in the pod namespace and the API server. Until VIPs are available,
+links use the first ready IP in lexical order and its endpoint port. Services
+without ready addresses have no links. Explicit container env takes precedence.
 
 **API server to pods.** Admission and conversion webhooks need the API
 server to reach the webhook's Service. Run kube-apiserver with

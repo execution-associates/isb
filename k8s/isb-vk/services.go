@@ -181,13 +181,16 @@ func addLinks(env map[string]string, svc *v1.Service, host string, ports []disco
 func (s *services) env(pod *v1.Pod) map[string]string {
 	env := map[string]string{}
 	if v := s.current.Load(); v != nil {
-		if enabled := pod.Spec.EnableServiceLinks; enabled == nil || *enabled {
+		links := pod.Spec.EnableServiceLinks == nil || *pod.Spec.EnableServiceLinks
+		if links {
 			for k, x := range v.links[pod.Namespace] {
 				env[k] = x
 			}
 		}
 		for k, x := range v.api {
-			env[k] = x
+			if links || k == "KUBERNETES_SERVICE_HOST" || k == "KUBERNETES_SERVICE_PORT" {
+				env[k] = x
+			}
 		}
 	}
 	return env
