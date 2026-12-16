@@ -76,7 +76,9 @@ k set image deployment/"$name" nginx=nginx:1.28
 rollout 3 nginx:1.28
 after=$(instances | cut -d' ' -f1)
 [[ -z $(comm -12 <(echo "$before") <(echo "$after")) ]]
-pod=$(k get pod -l app="$name" -o jsonpath='{.items[0].metadata.name}')
+# Kubernetes can still list terminating pods after isb removes their instances.
+pod=${after%%$'\n'*}
+pod=${pod#pod-default-}
 k logs "$pod" --tail=5 | grep .
 version=$(k exec "$pod" -- nginx -v 2>&1) || { echo "$version" >&2; exit 1; }
 printf '%s\n' "$version"
