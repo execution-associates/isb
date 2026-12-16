@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/record"
 )
 
 const clusterSuffix = "svc.cluster.local"
@@ -33,9 +34,13 @@ type services struct {
 
 // Start before VK starts admitting pods. Coalesce changes while publishing,
 // and retry a failed full snapshot even if the watches subsequently go quiet.
-func (s *services) start(ctx context.Context, k kubernetes.Interface, c client) error {
+func (s *services) start(ctx context.Context, k kubernetes.Interface, c client, events record.EventRecorder) error {
+	if err := ensureIngressClass(ctx, k); err != nil {
+		return err
+	}
 	f := informers.NewSharedInformerFactory(k, 0)
 	svcs := f.Core().V1().Services().Informer()
+	ing := f.Networking().V1().Ingresses().Informer()
 	endpoints := f.Discovery().V1().EndpointSlices().Informer()
 	changed := make(chan struct{}, 1)
 	enqueue := func(any) {
@@ -44,17 +49,18 @@ func (s *services) start(ctx context.Context, k kubernetes.Interface, c client) 
 		default:
 		}
 	}
-	for _, inf := range []cache.SharedIndexInformer{svcs, endpoints} {
+	for _, inf := range []cache.SharedIndexInformer{svcs, endpoints, ing} {
 		if _, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{AddFunc: enqueue, UpdateFunc: func(_, obj any) { enqueue(obj) }, DeleteFunc: enqueue}); err != nil {
 			return err
 		}
 	}
 	f.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), svcs.HasSynced, endpoints.HasSynced) {
+	if !cache.WaitForCacheSync(ctx.Done(), svcs.HasSynced, endpoints.HasSynced, ing.HasSynced) {
 		return ctx.Err()
 	}
 	refresh := func() error {
-		view := snapshot(svcs.GetStore().List(), endpoints.GetStore().List())
+		objects := svcs.GetStore().List()
+		view := snapshot(objects, endpoints.GetStore().List())
 		if err := c.call(ctx, "service_vip_set", map[string]any{"services": view.vips}, nil); err != nil {
 			return err
 		}
@@ -62,12 +68,14 @@ func (s *services) start(ctx context.Context, k kubernetes.Interface, c client) 
 			return err
 		}
 		s.current.Store(view)
-		return nil
+		return publishExposure(ctx, k, c, events, objects, ing.GetStore().List())
 	}
-	if err := refresh(); err != nil {
+	if err := refresh(); err != nil && s.current.Load() == nil {
 		return err
 	}
 	go func() {
+		// Retry an initial exposure or status failure without blocking pod startup.
+		enqueue(nil)
 		// Reinstall routes after replacement of the stack worker.
 		replay := time.NewTicker(30 * time.Second)
 		defer replay.Stop()

@@ -1,5 +1,6 @@
 //! Pod identity, revision and probe configuration live on the instance.
 
+pub mod exposure;
 mod metrics;
 mod probes;
 mod stages;

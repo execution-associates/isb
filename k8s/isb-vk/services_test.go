@@ -81,6 +81,7 @@ func TestServiceWatch(t *testing.T) {
 				t.Error("invalid VIP snapshot")
 			}
 			updates <- req.Services
+		case "/ingress_set":
 		case "/pod_dns_set":
 			var req struct{ Records map[string][]string }
 			if json.NewDecoder(r.Body).Decode(&req) != nil || (len(req.Records) > 0 && !slices.Equal(req.Records["db.team.svc.cluster.local"], []string{"10.0.0.194"})) {
@@ -93,7 +94,7 @@ func TestServiceWatch(t *testing.T) {
 	}))
 	defer server.Close()
 	var s services
-	if err := s.start(ctx, k, client{tools: server.URL + "/"}); err != nil {
+	if err := s.start(ctx, k, client{tools: server.URL + "/"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	wait := func(want ...string) {

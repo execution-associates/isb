@@ -260,12 +260,22 @@ clients can reconnect after K3s replacement. `enableServiceLinks` controls
 additional links. Explicit container env takes precedence. Admission and
 conversion webhooks use the same reachable Service addresses.
 
-**LoadBalancer Service.** Becomes an isb published host port, the role
-servicelb plays in K3s.
+**`ingress_set`** (member, same bridge owner or org admin as `service_vip_set`).
+`{routes: [{id, host, path, path_type, ip, port, tls}], ports: [{id, ip, port}]}`
+replaces the org node’s exposure snapshot. Each `id` identifies an Ingress
+or Service by kind/namespace/name. Backends must be in the reserved ClusterIP
+range. Omission withdraws a route. The node replays every 30 seconds and
+leases expire after three minutes. Returns `{owner, ip, errors}` with the
+loopback listener address and any refusals keyed by id.
 
-**Ingress** (class `isb`). isb-vk maps it onto isb domains (Cloudflare
-tunnel or caddy). Charts that bring their own ingress controller work too,
-through a LoadBalancer Service.
+**LoadBalancer Service.** Publish each TCP Service port unchanged on host
+loopback using the stack balancer. A taken port is a conflict. NodePort
+has no mapping and produces a warning event.
+
+**Ingress** (explicit class `isb`). Host rules use the stack domain allowlist,
+claims, Caddy and org tunnel. Exact paths retain trailing slashes. Prefix
+and ImplementationSpecific match path elements. TLS ends at Cloudflare or
+Caddy. Kubernetes TLS Secrets are ignored with a warning event.
 
 ## Out of scope, refused with a clear pod event
 

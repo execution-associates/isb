@@ -52,7 +52,7 @@ pub(super) fn schema() -> Value {
     )
 }
 
-fn routes(net: &Value, snapshot: Snapshot) -> Result<Routes> {
+pub(super) fn subnet(net: &Value) -> Result<Subnet> {
     let subnet =
         Subnet::from_network(net).ok_or_else(|| Error::invalid("expected managed IPv4 bridge"))?;
     let gateway = net["config"]["ipv4.address"]
@@ -64,6 +64,11 @@ fn routes(net: &Value, snapshot: Snapshot) -> Result<Routes> {
             "reserve .192/26 for Services by limiting DHCP to .2 through .191",
         ));
     }
+    Ok(subnet)
+}
+
+fn routes(net: &Value, snapshot: Snapshot) -> Result<Routes> {
+    let subnet = subnet(net)?;
     let mut routes = Routes::new();
     let mut seen = BTreeSet::new();
     let mut names = BTreeSet::new();

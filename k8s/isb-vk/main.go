@@ -87,9 +87,12 @@ func run(ctx context.Context) error {
 		cfg.Handler = kubeletAuth(cfg.Client, *cn, keepZeroTail(mux))
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
-		return p.services.start(ctx, cfg.Client, p.client)
+		return nil
 	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error {
 		p.events = cfg.EventRecorder
+		if err := p.services.start(ctx, p.volumes.kube, p.client, p.events); err != nil {
+			return err
+		}
 		if err := (provisioner{p.volumes.kube, p.client, p.events}).start(ctx); err != nil {
 			return err
 		}

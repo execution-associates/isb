@@ -170,3 +170,48 @@ Deleting a PVC releases its PV. With `Delete`, isb-vk retries cleanup until
 the disk is detached and deleted. To keep the disk, set the PV's reclaim
 policy to `Retain` before deleting the claim. The org administrator then
 manages that volume by name.
+
+## Expose a Service
+
+Use `type: LoadBalancer` for an IPv4 TCP Service reachable on the isb
+host. Each `port` is published unchanged on `127.0.0.1` through the same
+balancer as a stack. Connect on that host or forward the port over SSH.
+A port in use stays pending and gets a warning event. NodePort listeners,
+UDP and source ranges are unsupported. Set `allocateLoadBalancerNodePorts: false`
+to avoid reserving unused node ports. Leave `loadBalancerClass`
+unset or use `isb`.
+
+For a public hostname, configure the org's allowed domains and Caddy or
+Cloudflare tunnel as for a stack. For example, with a Service `web` whose
+HTTP port is named `http`, apply this in its namespace after substituting
+an allowed host.
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: web
+spec:
+  ingressClassName: isb
+  rules:
+    - host: app.example.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: web
+                port:
+                  name: http
+```
+
+The node creates a non-default `isb` IngressClass. Use explicit hosts and
+same-namespace Service backends. `Exact` and `Prefix` match case sensitively.
+`ImplementationSpecific` means `Prefix`. List hosts in `spec.tls` for HTTPS.
+Cloudflare or Caddy provides certificates. TLS Secret references produce a
+warning event and the controller does not fetch those Secrets. Check
+`kubectl get ingress,svc` and `kubectl describe ingress web` for status.
+The node refreshes `ingress_set` every 30 seconds. A dedicated Kubernetes
+identity needs get/create on IngressClasses, list/watch on Ingresses and
+Services and update on both status subresources.
