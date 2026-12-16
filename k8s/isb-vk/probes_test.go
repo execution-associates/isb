@@ -56,3 +56,11 @@ func TestProbeErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUnsupportedPodResources(t *testing.T) {
+	pod := examplePod()
+	pod.Spec.Resources = &v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceCPU: resource.MustParse("3")}}
+	if _, err := translate(pod); err == nil || !strings.Contains(err.Error(), "pod-level resources") {
+		t.Fatal(err)
+	}
+}

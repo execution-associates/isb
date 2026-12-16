@@ -33,8 +33,11 @@ type httpGet struct {
 	Headers [][2]string  `json:"headers,omitempty"`
 }
 
-func (s *spec) configure(c v1.Container) error {
-	if len(c.Resources.Claims) > 0 {
+func (s *spec) configure(c v1.Container, pod *v1.PodSpec) error {
+	if pod.Resources != nil {
+		return fmt.Errorf("isb does not support pod-level resources, set resources on the container")
+	}
+	if len(c.Resources.Claims) > 0 || len(pod.ResourceClaims) > 0 {
 		return fmt.Errorf("isb does not support resource claims")
 	}
 	// Requests supply defaults per resource. Incus allocates whole CPUs.
@@ -62,7 +65,9 @@ func (s *spec) configure(c v1.Container) error {
 		src  *v1.Probe
 		dst  **probe
 	}{
-		{"startup", c.StartupProbe, &s.Startup}, {"readiness", c.ReadinessProbe, &s.Readiness}, {"liveness", c.LivenessProbe, &s.Liveness},
+		{"startup", c.StartupProbe, &s.Startup},
+		{"readiness", c.ReadinessProbe, &s.Readiness},
+		{"liveness", c.LivenessProbe, &s.Liveness},
 	} {
 		if item.src == nil {
 			continue

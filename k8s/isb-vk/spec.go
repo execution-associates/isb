@@ -82,7 +82,7 @@ func translate(pod *v1.Pod) (spec, error) {
 		}
 		s.Env[e.Name] = e.Value
 	}
-	if err := s.configure(c); err != nil {
+	if err := s.configure(c, &p); err != nil {
 		return spec{}, err
 	}
 	switch p.RestartPolicy {
