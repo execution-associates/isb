@@ -595,10 +595,123 @@ notes, and add one line to the K8s log when you stop.
   deleting the Deployment removes its instances. Record timings (pod create
   to Running).
 
-### Phase 1 and later
+### Working rules for phases 1 to 3
 
-Phases 1 to 3 are in the note's phase table. They get broken into tasks
-here once K0.5 passes.
+- Phases run one after another without stopping for a go-ahead. Each phase
+  ends with its acceptance task, which runs in the preview VM.
+- **Only acceptance tasks touch the preview VM.** Feature tasks verify with
+  unit tests, plus host-run integration tests that create and remove a
+  throwaway org (the `tests/pods.rs` pattern).
+- Branch each task off the integration branch's current head.
+- Keep changes to isb-vk inside the files a task names, so parallel tasks
+  merge cleanly. A task that needs a new field on the pod contract adds it
+  to the contract in `notes/k8s-virtual-kubelet.md` first.
+
+### Phase 1: charts whose pods talk to each other
+
+- [ ] K1.0 isb bug: deploying a stack replica from a shell-less OCI image
+  (`gcr.io/distroless/static-debian13:nonroot`) fails with `Broken pipe`
+  during replica setup. Find the step, which probably assumes `/bin/sh` in
+  the guest, and make it work without a shell. Then drop BusyBox from
+  `k8s/isb-vk/Dockerfile` and the `/busybox` uses in
+  `examples/k8s/isb-vk.yaml` and `sign-node-cert.sh`, which need another
+  way to wait for the certificate (isb-vk can wait for the file itself).
+  **Verify:** an integration test deploys a distroless image as a stack
+  replica and as a pod, and `scripts/check.sh` passes.
+- [ ] K1.1 Pod exit codes. A finished pod reports its real exit code and
+  `Succeeded` or `Failed`, not `Unknown`. Find where incus or LXC keeps an
+  OCI init's exit status, or make isb record it. `restartPolicy` behaviour
+  must match Kubernetes (`Never`, `OnFailure`, `Always`). Files:
+  `kube/pods.rs`, and isb-vk `provider.go` status mapping only.
+  **Verify:** integration tests cover a pod that exits 0, one that exits 3,
+  and one with `OnFailure` that restarts and then succeeds.
+- [ ] K1.2 Cluster DNS. Pods resolve `<svc>.<ns>.svc.cluster.local`,
+  `<svc>.<ns>` and `<svc>` (in their namespace), and
+  `<pod>.<svc>.<ns>.svc.cluster.local` for headless Services with
+  `subdomain`. Unknown `cluster.local` names get NXDOMAIN at once.
+  - isb: a tool that sets an owner's `cluster.local` records in the org's
+    hosts directory (`crates/isb-core/src/discovery.rs`), plus a pod DNS
+    search path through `pod_apply`.
+  - isb-vk: a new `services.go` that watches Services and EndpointSlices
+    and keeps the records in sync. `KUBERNETES_SERVICE_HOST` and `_PORT`
+    point at K3s, and the Service env vars (`enableServiceLinks`) are
+    injected.
+  - Every Service resolves to its ready endpoints (headless behaviour);
+    ClusterIP VIPs are K2.5.
+
+  **Verify:** unit tests, plus an integration test where one pod resolves
+  another's Service name.
+- [ ] K1.3 Volumes, env and ServiceAccounts (isb-vk `spec.go`, a new
+  `volumes.go`; isb only if the contract needs it):
+  - configMap, secret and projected volumes become `files`, re-applied when
+    the source object changes;
+  - `emptyDir` becomes an instance-local directory;
+  - the ServiceAccount token, CA and namespace go at
+    `/var/run/secrets/kubernetes.io/serviceaccount`, through TokenRequest,
+    refreshed before expiry;
+  - `env.valueFrom` (configMapKeyRef, secretKeyRef, fieldRef) and `envFrom`
+    resolve.
+
+  Remove these from the refusal list.
+  **Verify:** unit tests against a fake API server and a fake isb.
+- [ ] K1.4 Probes and resources (isb-vk `spec.go` probe and resource
+  mapping, isb healthcheck only if needed). Readiness, liveness and
+  startup probes map onto isb healthchecks for exec, httpGet and
+  tcpSocket. httpGet and tcpSocket must work in shell-less images, so isb
+  runs them from outside the guest if needed. `requests` and `limits` map
+  as before. The pod's Ready condition follows readiness.
+  **Verify:** unit tests, plus an integration test where a failing
+  liveness probe restarts the instance.
+- [ ] K1.5 Streams (isb-vk `streams.go`). Interactive `exec` and `attach`
+  with stdin and TTY go over isb's terminal websocket. `port-forward`
+  dials the pod IP from isb-vk. `logs --follow`, `--previous` and
+  `--timestamps` work, with isb support where needed.
+  **Verify:** unit tests with fakes.
+- [ ] K1.6 Start latency. Profile create-to-Running, which was 18 to 39 s
+  in K0.5. Cut what is isb's or isb-vk's own: polling, serial steps, image
+  resolution. **Verify:** before and after numbers in the log, from the
+  preview VM during K1.7.
+- [ ] K1.7 Phase 1 acceptance in the preview VM. Install the merged isb and
+  isb-vk, then run `examples/k8s/smoke.sh`. These install unchanged with
+  `helm install` and pass their checks:
+  - podinfo (frontend and backend talking over a Service, with probes)
+  - cert-manager, with its webhooks and a self-signed Issuer issuing a
+    Certificate
+
+  Record what failed and why. Fix it, or file it as a task.
+
+### Phase 2: stateful and exposed
+
+- [ ] K2.1 PVCs: StorageClass `isb` (default), with an external
+  provisioner in isb-vk that makes isb named volumes and binds PVs. Pods
+  mount them. Deleting with reclaim `Delete` removes the volume.
+- [ ] K2.2 Init containers run in order before the app container, sharing
+  its volumes, with their status in `initContainerStatuses`.
+- [ ] K2.3 StatefulSets: stable pod DNS through a headless Service,
+  per-ordinal PVCs that survive pod replacement, ordered rollout.
+- [ ] K2.4 Exposure. Ingress (class `isb`) maps onto isb stack domains.
+  LoadBalancer Services become isb published ports, with
+  `status.loadBalancer` filled in.
+- [ ] K2.5 ClusterIP VIPs. Allocate from a reserved slice of the org
+  bridge's subnet, and have isb's load balancer listen on them and spread
+  over ready endpoints.
+- [ ] K2.6 Metrics: `/stats/summary` from isb metrics, so metrics-server
+  and an HPA work.
+- [ ] K2.7 Phase 2 acceptance in the preview VM:
+  - CloudNativePG with a 3-instance cluster, surviving a pod deletion
+  - an Ingress reaching podinfo
+  - an HPA scaling on CPU
+
+### Phase 3: fidelity
+
+- [ ] K3.1 Multi-container pods as pod VMs: one small VM per pod with more
+  than one container, running the pod spec under podman, with shared
+  localhost, volumes and lifecycle. exec and logs pick the container.
+- [ ] K3.2 NetworkPolicy onto incus ACLs, within the org.
+- [ ] K3.3 Phase 3 acceptance:
+  - kube-prometheus-stack installs, with its sidecar pods running, and
+    Prometheus scrapes a target
+  - a NetworkPolicy blocks and then allows traffic between two pods
 
 ### K8s log
 
