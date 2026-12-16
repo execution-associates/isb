@@ -441,11 +441,7 @@ fn apply(
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
-        if a.spec.prefer_cached {
-            prefer_cached(&client, &mut desired.image);
-        }
-        let args = a.spec.append_args.then_some(a.spec.command).flatten();
-        create(&client, desired, uploads, policy, args)?;
+        create(&client, desired, uploads, policy, &a.spec)?;
     }
     let raw = client.get(&path(&instance))?;
     workers.observe(&client, &SandboxInfo::from_api(&raw))?;
@@ -520,15 +516,15 @@ fn create(
     mut desired: plan::Desired,
     uploads: Vec<Upload>,
     policy: &'static str,
-    args: Option<Vec<String>>,
+    spec: &Spec,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let args = match args {
+    if spec.prefer_cached {
+        prefer_cached(client, &mut desired.image);
+    }
+    let args = match spec.append_args.then_some(spec.command.as_ref()).flatten() {
         None => String::new(),
-        Some(argv) => format!(
-            " {}",
-            plan::oci_command_line(&argv).map_err(Error::invalid)?
-        ),
+        Some(argv) => format!(" {}", plan::oci_command_line(argv).map_err(Error::invalid)?),
     };
     let created = Arc::new(AtomicBool::new(false));
     let seen = created.clone();
