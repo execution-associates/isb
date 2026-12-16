@@ -1,5 +1,7 @@
-//! Pods live in the org project. Their identity and revision live on the
-//! instance so a daemon restart needs no adoption pass.
+//! Pod identity, revision and probe configuration live on the instance.
+
+mod probes;
+use probes::Workers;
 
 use super::*;
 use crate::audit::{AuditLog, Visibility};
@@ -139,6 +141,9 @@ struct Spec {
     #[serde(default, deserialize_with = "crate::flex::opt_string_or_null")]
     mem_limit: Option<String>,
     healthcheck: Option<Healthcheck>,
+    startup: Option<probes::Probe>,
+    readiness: Option<probes::Probe>,
+    liveness: Option<probes::Probe>,
     #[serde(default)]
     files: Vec<File>,
     restart: Option<RestartMode>,
@@ -221,6 +226,7 @@ impl Spec {
 }
 
 fn apply(
+    workers: &Workers,
     base: &Client,
     audit: Option<&AuditLog>,
     org: &OrgId,
@@ -276,6 +282,7 @@ fn apply(
         ("user.isb.owner".into(), owner),
         (REV.into(), rev.clone()),
         (FILES.into(), files.clone()),
+        (probes::KEY.into(), probes::config(&a.spec)?),
         (
             CHECK.into(),
             serde_json::to_string(&spec.healthcheck).unwrap(),
@@ -303,7 +310,7 @@ fn apply(
     } else {
         create(&client, desired, uploads)?;
     }
-    Ok(json!({"pods": [status(&client, audit, org, &client.get(&path(&instance))?)?]}))
+    Ok(json!({"pods": [status(workers, &client, audit, org, &client.get(&path(&instance))?)?]}))
 }
 
 fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> Result<()> {
@@ -354,7 +361,13 @@ fn restarts(audit: Option<&AuditLog>, org: &OrgId, i: &SandboxInfo) -> Result<us
     Ok(rows.len().saturating_sub(1))
 }
 
-fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -> Result<Value> {
+fn status(
+    workers: &Workers,
+    client: &Client,
+    audit: Option<&AuditLog>,
+    org: &OrgId,
+    raw: &Value,
+) -> Result<Value> {
     let i = SandboxInfo::from_api(raw);
     let config = &i.config;
     let running = i.status.eq_ignore_ascii_case("running");
@@ -376,6 +389,12 @@ fn status(client: &Client, audit: Option<&AuditLog>, org: &OrgId, raw: &Value) -
         state = client.get(&format!("{}/state", path(&i.name)))?;
         ip = crate::metrics::first_ip(&state);
         started = state["started_at"].as_str().or(started);
+        if let Some(ok) = workers.observe(client, &i, state["pid"].as_u64().unwrap_or(0))? {
+            ready = ok;
+            if !ok {
+                message = "waiting for startup or readiness probe".into();
+            }
+        }
         let check: Option<Healthcheck> =
             serde_json::from_str(config.get(CHECK).map_or("null", String::as_str))
                 .map_err(|e| Error::invalid(format!("read {} healthcheck: {e}", i.name)))?;
@@ -434,7 +453,7 @@ fn matches(raw: &Value, name: &str, namespace: Option<&str>) -> bool {
     cfg[KIND] == "pod" && namespace.is_none_or(|ns| cfg[NS] == ns && cfg[NAME] == name)
 }
 
-fn delete(client: &Client, org: &OrgId, c: &Caller, a: Delete) -> Result<Value> {
+fn delete(workers: &Workers, client: &Client, org: &OrgId, c: &Caller, a: Delete) -> Result<Value> {
     let instance = target(&a.name, a.namespace.as_deref())?;
     let grace = a.grace_seconds.unwrap_or(30);
     let _lock = lock(client, &instance)?;
@@ -452,6 +471,7 @@ fn delete(client: &Client, org: &OrgId, c: &Caller, a: Delete) -> Result<Value> 
         }
         Sandbox::remove(client, &instance, true)?;
     }
+    workers.remove(client, &instance);
     Ok(json!({"ok": true}))
 }
 
@@ -497,6 +517,7 @@ fn logs(client: &Client, a: Logs) -> Result<Value> {
 }
 
 fn call(
+    workers: &Workers,
     base: &Client,
     audit: Option<&AuditLog>,
     tool: &str,
@@ -519,15 +540,15 @@ fn call(
                         || v.as_object().is_some_and(serde_json::Map::is_empty))
                 });
             }
-            apply(base, audit, &org, c, args(a)?)
+            apply(workers, base, audit, &org, c, args(a)?)
         }
-        "pod_delete" => delete(&client, &org, c, args(a)?),
+        "pod_delete" => delete(workers, &client, &org, c, args(a)?),
         "pod_logs" => logs(&client, args(a)?),
         "pod_status" => {
             let a: Filter = args(a)?;
             let pods = find(&client, a.name.as_deref(), a.namespace.as_deref())?
                 .iter()
-                .map(|v| status(&client, audit, &org, v))
+                .map(|v| status(workers, &client, audit, &org, v))
                 .collect::<Result<Vec<_>>>()?;
             Ok(json!({"pods": pods}))
         }
@@ -537,6 +558,10 @@ fn call(
 
 /// Register just the pod tools, also used with an isolated test org.
 pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) -> Result<()> {
+    let workers = Arc::new(Workers::default());
+    if audit.is_some() {
+        probes::adopt(&workers, base.clone());
+    }
     let string = json!({"type":"string"});
     let argv = json!({"type":"array", "items":string});
     let map = json!({"type":"object", "additionalProperties":string});
@@ -544,6 +569,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
         "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
+        "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
         "files":{"type":"array", "items":{"type":"object", "required":["path","mode","content_b64"],
             "properties":{"path":string,"mode":scalar,"content_b64":string}}}
@@ -581,7 +607,8 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     ] {
         let client = base.clone();
         let audit = audit.clone();
-        r.register(Tool::new(name, description, schema, move |a,c| call(&client, audit.as_deref(), name, a, c))
+        let workers = workers.clone();
+        r.register(Tool::new(name, description, schema, move |a,c| call(&workers, &client, audit.as_deref(), name, a, c))
             .annotations(json!({"readOnlyHint": READS.contains(&name), "destructiveHint": name == "pod_delete", "openWorldHint": false})))?;
     }
     Ok(())
