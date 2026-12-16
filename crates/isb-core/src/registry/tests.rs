@@ -198,3 +198,58 @@ fn gc_against_a_fake_registry() {
             .all(|l| !l.starts_with("DELETE"))
     );
 }
+
+#[test]
+fn stale_cached_images_spare_used_deployed_recent_and_foreign() {
+    let url = "https://127.0.0.1:5480";
+    let img = |fp: &str, alias: &str, server: &str, used: &str| {
+        json!({
+            "project": "default",
+            "fingerprint": fp,
+            "cached": true,
+            "aliases": [],
+            "size": 1000,
+            "created_at": "2026-12-01T00:00:00Z",
+            "last_used_at": used,
+            "update_source": {"server": server, "alias": alias, "protocol": "oci"},
+        })
+    };
+    let old = "2026-12-01T00:00:10.5Z";
+    let now = rfc3339("2026-12-16T00:00:00Z");
+    let a = |n: u8| format!("acme/web@{}", d(n));
+    let mut images = vec![
+        img("f1", &a(1), url, old),                                // stale: goes
+        img("f2", &a(2), url, old),                                // an instance uses it
+        img("f3", &a(3), url, old),                                // deployed (previous)
+        img("f4", &a(4), url, "2026-12-15T23:30:00Z"),             // used half an hour ago
+        img("f5", "library/nginx:1.27", "https://docker.io", old), // not ours
+        img("f6", "acme/web:v1", url, old),                        // pulled by tag
+        img("f7", &a(7), &format!("{url}/"), old),                 // trailing slash: ours
+    ];
+    let mut aliased = img("f8", &a(8), url, old);
+    aliased["aliases"] = json!([{"name": "keep-me"}]);
+    images.push(aliased);
+    let mut uncached = img("f9", &a(9), url, old);
+    uncached["cached"] = json!(false);
+    images.push(uncached);
+    let mut never_used = img("f10", &a(10), url, "0001-01-01T00:00:00Z");
+    never_used["project"] = json!("isb-acme");
+    images.push(never_used);
+    let instances = vec![
+        json!({"name": "web-1", "config": {"volatile.base_image": "f2"}}),
+        json!({"name": "plain", "config": {}}),
+    ];
+    let protected: BTreeSet<String> = [a(3)].into();
+    let got = select_stale_cached(&images, &instances, url, &protected, now, 3600);
+    let fps: Vec<&str> = got.iter().map(|c| c.fingerprint.as_str()).collect();
+    assert_eq!(fps, ["f1", "f7", "f10"]);
+    assert_eq!(got[0].image, a(1));
+    assert_eq!(got[0].size, 1000);
+    assert_eq!(got[2].project, "isb-acme");
+    // Within the grace of its pull, even an unused image stays.
+    assert!(select_stale_cached(&images, &instances, url, &protected, now, 30 * 86_400).is_empty());
+}
+
+fn rfc3339(s: &str) -> u64 {
+    crate::secrets::onepassword::rfc3339_to_unix(s).unwrap()
+}

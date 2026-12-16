@@ -285,7 +285,7 @@ and owners.
 | `build_logs` | viewer | A build's state and log lines from `since`, waiting up to 30 s (`wait`) for more; `image` and `digest` when it succeeded. |
 | `build_list` | viewer | The org's recent builds. |
 | `registry_list` | viewer | The org's images: apps, tags, digests, push times. |
-| `registry_gc` | platform admin | Keep the newest `keep` tags per app (10) and whatever deployed stacks run or would roll back to; `dry_run`. |
+| `registry_gc` | platform admin | Keep the newest `keep` tags per app (10) and whatever deployed stacks run or would roll back to; also delete incus' unused cached copies of registry images; `dry_run`. |
 
 ## Notifications and metrics
 

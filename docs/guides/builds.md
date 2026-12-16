@@ -222,6 +222,15 @@ the registry restarts. `--dry-run` lists what would go. Preview images
 (`pr-<n>-<sha>`, [Preview deployments](previews.md)) never count among the
 newest: they are kept while deployed and deleted otherwise.
 
+Each instance made from a `registry:` image has incus pull it and keep a
+cached copy in its image store, one per digest, which incus drops only
+`images.remote_cache_expiry` days (10 by default) after its last use. So
+`registry gc` also deletes the cached copies that no instance was made from
+and that no deployed stack runs or would roll back to, once an hour has
+passed since they were pulled or used; `isb serve` does the same every hour
+on its own. A rollback or a new replica whose copy has gone pulls it from the
+registry again.
+
 ### What it does not do
 
 - No authentication: anything on the host that can open `127.0.0.1:5480` can
