@@ -317,3 +317,38 @@ pass their own smoke checks:
    through kubectl?
 3. Pod VM default: only for multi-container pods, or opt-in for any pod
    (Kata-like isolation)?
+
+### Ordered init containers
+
+`pod_apply.spec.init_containers` is an optional ordered array of `{name, spec}`.
+Each inner spec uses the app fields, excluding nested init containers and
+probes. The daemon derives its restart mode from the app (`no` stays `no`,
+otherwise `on-failure`). Restartable sidecars are unsupported. isb-vk replays
+`pod_apply` after each successful init. Each call starts at most one new
+stage and returns promptly even for long-running or retrying commands.
+The daemon checks success and full shutdown before advancing. The pod UID
+and init ordinal identify a completed step across provider restarts, file
+refreshes and app restarts. A new UID starts the sequence over.
+
+`spec.empty_dirs` in either kind of spec takes `[{name,path,read_only?}]`
+for emptyDirs used by init containers. The name is the pod-local volume
+name. isb derives a private custom volume name from the pod identity, UID
+and volume name, creates it with mode 0777, and removes it on deletion or
+UID change. App-only emptyDirs still use `dirs`. PVCs use `volumes` as
+usual and survive deletion. Each stage gets its own projected files.
+
+Every init uses a separate restricted OCI instance, even for the same
+image. This costs a create and start per stage and a stopped instance
+against quota until deletion, but works with different images without
+nesting, chroot or extra privileges. Detaching disks before reuse lets
+Incus remap numeric owners for the next instance and preserve file modes.
+The instances can have different IPs. Stopped instances retain the status
+record and available console history. `pod_logs` accepts their exact
+instance names. `pod_delete` removes the entire group.
+
+`pod_status` and `pod_apply` return one row per pod. `init_statuses` lists
+started init stages in order with `name` (container), `instance`, `phase`,
+`started_at`, `restarts`, `exit_code` and `message`. Missing stages wait.
+While `initializing` is true the row identifies the latest init instance,
+has no app IP, is unready and Pending (Failed on terminal failure). After
+success the app row includes the completed history.
