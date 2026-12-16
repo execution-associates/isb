@@ -750,7 +750,7 @@ mod tests {
         // Already on, or no bridge at all: left alone (no PATCH route to answer).
         let (_d, c) = serve(vec![bridge_route(
             net,
-            json!({"raw.dnsmasq": "hostsdir=/srv/dns"}),
+            json!({"raw.dnsmasq": "hostsdir=/srv/dns\nlocal=/cluster.local/"}),
         )]);
         let n = converge_names(&c, &org, Some(dir), &mut |_| {}).unwrap();
         assert_eq!(n, Names::Present);

@@ -231,7 +231,28 @@ pub fn publish_pods(
         }
     }
     let key: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    publish_hosts(dir, &format!("pods-{key}"), &text)
+    let file = format!("pods-{key}");
+    // A second owner publishing the same name would add an unauthorized
+    // answer to the first owner's RRset. Writers hold the org DNS lock.
+    if !text.is_empty() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let other = entry.file_name();
+            let other = other.to_string_lossy();
+            if other == file || !other.starts_with("pods-") || other.contains('.') {
+                continue;
+            }
+            let contents = std::fs::read_to_string(entry.path())?;
+            for name in contents.lines().filter_map(|l| l.split_whitespace().nth(1)) {
+                if records.get(name).is_some_and(|ips| !ips.is_empty()) {
+                    return Err(Error::Forbidden(format!(
+                        "{name} is held by another DNS owner"
+                    )));
+                }
+            }
+        }
+    }
+    publish_hosts(dir, &file, &text)
 }
 
 /// A lowercase DNS name without a trailing dot or resolver delimiters.
@@ -321,6 +342,11 @@ mod tests {
         ] {
             assert!(set(bad).is_err());
         }
+        let duplicate = [("db.demo.svc.cluster.local".into(), vec![ip("10.0.0.3")])].into();
+        assert!(matches!(
+            publish_pods(d.path(), &[1; 32], &duplicate),
+            Err(Error::Forbidden(_))
+        ));
         prune(d.path(), &[]);
         let file = d.path().join(format!("pods-{}", "0".repeat(64)));
         assert_eq!(
