@@ -734,6 +734,10 @@ fn services_of(listing: &str) -> Vec<String> {
     out
 }
 
+/// The pod supervisor runs in the guest with the image's own uid and gid.
+#[cfg(target_os = "linux")]
+pub static POD_INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pod-init"));
+
 #[cfg(test)]
 mod tests {
     use super::*;
