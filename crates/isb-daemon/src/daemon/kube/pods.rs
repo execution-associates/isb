@@ -663,4 +663,65 @@ mod tests {
         assert_eq!(crate::sandbox_life::kind_of(&labels), "pod");
         assert_eq!(crate::sandbox_life::reap_reason(&labels, 10, 1), None);
     }
+    #[test]
+    fn pod_exit_codes() {
+        if std::env::var("ISB_INTEGRATION").as_deref() != Ok("1") {
+            return;
+        }
+        let base = Client::new().timeouts(isb_core::Timeouts {
+            request: Duration::from_secs(180),
+            ..Default::default()
+        });
+        let org = OrgId::new(format!("isbt-k11-{}", std::process::id())).unwrap();
+        crate::org::ensure(&base, &org, &Default::default(), &mut |l| eprintln!("{l}")).unwrap();
+        struct Cleanup<'a>(&'a Client, &'a OrgId);
+        impl Drop for Cleanup<'_> {
+            fn drop(&mut self) {
+                crate::org::remove(self.0, self.1, true, &mut |_| {}).unwrap();
+            }
+        }
+        let _cleanup = Cleanup(&base, &org);
+        let invoke = |tool: &str, mut request: Value| {
+            request["org"] = json!(org);
+            call(&base, None, tool, request, &Caller::Local { uid: None }).unwrap()["pods"][0]
+                .clone()
+        };
+        for (name, policy, script, phase, code, restarts) in [
+            ("bad", "no", "exit 3", "Failed", 3, 0),
+            ("good", "no", "exit 0", "Succeeded", 0, 0),
+            (
+                "retry",
+                "on-failure",
+                "test -f /done && exit 0; touch /done; exit 3",
+                "Succeeded",
+                0,
+                1,
+            ),
+            (
+                "always",
+                "always",
+                "test -f /done && exec sleep 60; touch /done; exit 0",
+                "Running",
+                0,
+                1,
+            ),
+        ] {
+            let request = json!({"namespace":"demo","name":name,"uid":name,"spec":{"image":"docker:busybox:1.37","command":["sh","-c",script],"restart":policy}});
+            invoke("pod_apply", request.clone());
+            let start = std::time::Instant::now();
+            loop {
+                let pod = invoke("pod_status", json!({"name":name,"namespace":"demo"}));
+                if pod["phase"] == phase && pod["restarts"] == restarts {
+                    eprintln!("{policy} {pod}");
+                    assert_eq!(pod["exit_code"], code);
+                    let reapplied = invoke("pod_apply", request.clone());
+                    assert_eq!(reapplied["phase"], phase);
+                    assert_eq!(reapplied["restarts"], restarts);
+                    break;
+                }
+                assert!(start.elapsed() < Duration::from_secs(60), "{pod}");
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+    }
 }
