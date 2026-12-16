@@ -136,6 +136,8 @@ struct Spec {
     entrypoint: Option<Vec<String>>,
     command: Option<Vec<String>>,
     #[serde(default)]
+    append_args: bool,
+    #[serde(default)]
     env: Map,
     #[serde(default)]
     dns_search: Vec<String>,
@@ -271,6 +273,9 @@ impl Spec {
             &self.working_dir,
             self.restart.unwrap_or(RestartMode::Always),
         );
+        if self.append_args {
+            return hash(&serde_json::to_vec(&(immutable, &self.dns_search, true)).unwrap());
+        }
         if self.dns_search.is_empty() {
             hash(&serde_json::to_vec(&immutable).unwrap())
         } else {
@@ -286,7 +291,15 @@ impl Spec {
         }
         let mut s = SandboxSpec::new(instance, &self.image);
         s.entrypoint.clone_from(&self.entrypoint);
-        s.command.clone_from(&self.command);
+        if self.append_args {
+            if self.entrypoint.is_some() || self.command.as_ref().is_none_or(Vec::is_empty) {
+                return Err(Error::invalid(
+                    "append_args needs command without entrypoint",
+                ));
+            }
+        } else {
+            s.command.clone_from(&self.command);
+        }
         s.env.vars.clone_from(&self.env);
         s.working_dir.clone_from(&self.working_dir);
         s.user.clone_from(&self.user);
@@ -426,7 +439,8 @@ fn apply(
             .retain(|a| !matches!(a, plan::Action::StartInstance));
         sandbox::apply(&client, &desired, &plan, &mut |_| {})?;
     } else {
-        create(&client, desired, uploads, policy)?;
+        let args = a.spec.append_args.then_some(a.spec.command).flatten();
+        create(&client, desired, uploads, policy, args)?;
     }
     let raw = client.get(&path(&instance))?;
     workers.observe(&client, &SandboxInfo::from_api(&raw))?;
@@ -438,7 +452,7 @@ fn apply(
 // image contains no shell. LXC only logs nonzero exits at INFO and Incus
 // defaults to WARN. The shutdown event carries no wait status.
 #[cfg(target_os = "linux")]
-fn install_init(client: &Client, name: &str, policy: &str) -> Result<()> {
+fn install_init(client: &Client, name: &str, policy: &str, args: &str) -> Result<()> {
     let raw = client.get(&path(name))?;
     let config = &raw["config"];
     let command = config["oci.entrypoint"]
@@ -458,7 +472,7 @@ fn install_init(client: &Client, name: &str, policy: &str) -> Result<()> {
         "PATCH",
         &path(name),
         Some(&json!({"config":{
-            "oci.entrypoint":format!("{INIT} {policy} {command}")
+            "oci.entrypoint":format!("{INIT} {policy} {command}{args}")
         }})),
         "install pod init",
         client.get_timeouts().other,
@@ -467,7 +481,7 @@ fn install_init(client: &Client, name: &str, policy: &str) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn install_init(_: &Client, _: &str, _: &str) -> Result<()> {
+fn install_init(_: &Client, _: &str, _: &str, _: &str) -> Result<()> {
     Err(Error::invalid("pod supervision requires a Linux daemon"))
 }
 
@@ -476,14 +490,22 @@ fn create(
     mut desired: plan::Desired,
     uploads: Vec<Upload>,
     policy: &'static str,
+    args: Option<Vec<String>>,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicBool, Ordering};
+    let args = match args {
+        None => String::new(),
+        Some(argv) => format!(
+            " {}",
+            plan::oci_command_line(&argv).map_err(Error::invalid)?
+        ),
+    };
     let created = Arc::new(AtomicBool::new(false));
     let seen = created.clone();
     desired.before_start = Some(plan::BeforeStart(Arc::new(move |client, name| {
         seen.store(true, Ordering::Release);
         deliver(client, name, &uploads)?;
-        install_init(client, name, policy)
+        install_init(client, name, policy, &args)
     })));
     let plan = sandbox::plan_desired(client, &desired, Default::default())?;
     if !plan
@@ -825,7 +847,7 @@ pub fn register(r: &mut Registry, base: Client, audit: Option<Arc<AuditLog>>) ->
     let map = json!({"type":"object", "additionalProperties":string});
     let scalar = json!({"type":["integer","string"]});
     let spec = json!({"type":"object", "required":["image"], "additionalProperties":false, "properties":{
-        "image":string, "entrypoint":argv, "command":argv, "env":map, "labels":map, "dns_search":argv,
+        "image":string, "entrypoint":argv, "command":argv, "append_args":{"type":"boolean"}, "env":map, "labels":map, "dns_search":argv,
         "working_dir":string, "user":scalar, "cpus":scalar, "mem_limit":scalar,
         "startup":{"type":"object"},"readiness":{"type":"object"},"liveness":{"type":"object"},
         "healthcheck":{"type":"object"}, "restart":{"enum":["always","on-failure","no"]},
@@ -921,6 +943,22 @@ mod tests {
         let admin = user(&[("acme", Role::Admin)], false);
         assert_eq!(owner(&config, &org, &admin).unwrap(), "token:3");
         assert!(owner(&Map::new(), &org, &caller).is_err());
+    }
+
+    #[test]
+    fn image_args_leave_the_image_command_for_incus() {
+        let mut spec = args::<Spec>(json!({
+            "image":"docker:busybox:1.37", "command":["check", "api"], "append_args":true
+        }))
+        .unwrap();
+        let rev = spec.revision();
+        assert!(spec.sandbox("pod-demo-test").unwrap().command.is_none());
+        spec.entrypoint = Some(vec!["other".into()]);
+        assert!(spec.sandbox("pod-demo-test").is_err());
+        spec.entrypoint = None;
+        spec.append_args = false;
+        assert_ne!(spec.revision(), rev);
+        assert_eq!(spec.sandbox("pod-demo-test").unwrap().command, spec.command);
     }
 
     #[test]

@@ -32,6 +32,7 @@ type spec struct {
 	Image      string            `json:"image"`
 	Entrypoint []string          `json:"entrypoint,omitempty"`
 	Command    []string          `json:"command,omitempty"`
+	AppendArgs bool              `json:"append_args,omitempty"`
 	Env        map[string]string `json:"env,omitempty"`
 	WorkingDir string            `json:"working_dir,omitempty"`
 	User       string            `json:"user,omitempty"`
@@ -58,6 +59,7 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 	}
 	c := p.Containers[0]
 	s := spec{Image: imageRef(c.Image), Entrypoint: c.Command, Command: c.Args, WorkingDir: c.WorkingDir, Labels: pod.Labels, Env: services.env(pod), DNSSearch: []string{pod.Namespace + "." + clusterSuffix, clusterSuffix, "cluster.local"}}
+	s.AppendArgs = len(c.Command) == 0 && len(c.Args) > 0
 	var uid *int64
 	if p.SecurityContext != nil {
 		uid = p.SecurityContext.RunAsUser

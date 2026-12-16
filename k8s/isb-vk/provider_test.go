@@ -241,3 +241,12 @@ func TestPendingDuringColdApply(t *testing.T) {
 		t.Fatalf("after failed apply: %v", err)
 	}
 }
+
+func TestArgumentsUseImageEntrypoint(t *testing.T) {
+	pod := examplePod()
+	pod.Spec.Containers[0].Args = []string{"check", "api"}
+	s, err := new(services).translate(pod)
+	if err != nil || !s.AppendArgs || !reflect.DeepEqual(s.Command, []string{"check", "api"}) {
+		t.Fatalf("args-only pod: %+v, %v", s, err)
+	}
+}

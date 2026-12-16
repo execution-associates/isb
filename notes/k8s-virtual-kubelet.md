@@ -105,6 +105,7 @@ whole CPUs and decimal bytes respectively.
   `{name, namespace, uid, spec}`. `spec` holds:
   - `image`: an isb image reference, such as `docker:nginx:1.27`
   - `entrypoint`, `command`: argv lists
+  - `append_args`: when true, append `command` to the image command Incus supplies. Requires a nonempty `command` and no explicit `entrypoint`. Incus flattens image ENTRYPOINT and CMD, so any default CMD arguments also remain.
   - `env`: a map
   - `dns_search`: optional ordered list of DNS suffixes for the pod resolver
   - `working_dir`, `user`, `cpus`, `mem_limit`
@@ -124,7 +125,7 @@ whole CPUs and decimal bytes respectively.
   - `files`: `[{path, mode, content_b64}]`, written before start
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
-- Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
+- Reconcile rule: a changed `image`, `entrypoint`, `command`, `append_args`, `env`,
   `user`, `dns_search`, `working_dir`, `restart` or pod UID replaces the
   instance (same name, new instance), so emptyDir starts fresh for a new pod.
   A changed `files` rewrites them in place and removes previously projected
