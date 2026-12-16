@@ -113,7 +113,7 @@ whole CPUs and decimal bytes respectively.
   - `restart`: `always`, `on-failure` or `no`
   - `labels`: a map
 - Reconcile rule: a changed `image`, `entrypoint`, `command`, `env`,
-  `user` or `working_dir` replaces the instance (same name, new
+  `user`, `dns_search` or `working_dir` replaces the instance (same name, new
   instance). A changed `files` rewrites them in place.
 - Response: `pod_status` for this pod.
 
@@ -170,8 +170,8 @@ controller never touch `kind=pod`.
 dnsmasq must answer authoritatively for `cluster.local`, so unknown names
 get NXDOMAIN at once. Pods need the search path
 `<ns>.svc.cluster.local svc.cluster.local cluster.local`.
-Verify: how incus writes `resolv.conf` for OCI instances, and whether a
-per-instance search path is settable.
+Incus writes `/etc/resolv.conf` on OCI startup. `oci.dns.search` takes a
+comma-separated list and overrides search domains from DHCP.
 
 **ClusterIP.** Allocate VIPs from a reserved slice of the org bridge's
 subnet, and have isb's load balancer listen on them. Today it listens on
