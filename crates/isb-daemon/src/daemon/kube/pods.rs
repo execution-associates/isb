@@ -310,7 +310,9 @@ fn apply(
     } else {
         create(&client, desired, uploads)?;
     }
-    Ok(json!({"pods": [status(workers, &client, audit, org, &client.get(&path(&instance))?)?]}))
+    let raw = client.get(&path(&instance))?;
+    workers.observe(&client, &SandboxInfo::from_api(&raw))?;
+    Ok(json!({"pods": [status(workers, &client, audit, org, &raw)?]}))
 }
 
 fn create(client: &Client, mut desired: plan::Desired, uploads: Vec<Upload>) -> Result<()> {
@@ -389,7 +391,7 @@ fn status(
         state = client.get(&format!("{}/state", path(&i.name)))?;
         ip = crate::metrics::first_ip(&state);
         started = state["started_at"].as_str().or(started);
-        if let Some(ok) = workers.observe(client, &i, state["pid"].as_u64().unwrap_or(0))? {
+        if let Some(ok) = workers.ready(client, &i, state["pid"].as_u64().unwrap_or(0)) {
             ready = ok;
             if !ok {
                 message = "waiting for startup or readiness probe".into();

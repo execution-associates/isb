@@ -92,14 +92,15 @@ impl Probe {
             )),
         }
     }
-    fn run(&self, sb: &Sandbox, ip: Option<IpAddr>) -> bool {
+    fn run(&self, sb: &Sandbox, target: &Target) -> bool {
         let timeout = Duration::from_secs(self.timeout_seconds.into());
         if let Some(argv) = &self.exec {
             return sb
-                .exec_with(argv.clone(), crate::ExecOptions::default().timeout(timeout))
-                .is_ok_and(|o| o.success());
+                .exec_stream(argv.clone(), target.exec.clone().timeout(timeout))
+                .and_then(crate::ExecStream::wait)
+                .is_ok_and(|code| code == 0);
         }
-        let Some(ip) = ip else { return false };
+        let Some(ip) = target.ip else { return false };
         if let Some(port) = self.tcp_socket {
             return TcpStream::connect_timeout(&SocketAddr::new(ip, port), timeout).is_ok();
         }
@@ -182,6 +183,30 @@ impl Streak {
     }
 }
 
+// Only dial the NIC address pinned by Incus. Guest-reported addresses can
+// include arbitrary additional interfaces and must not choose a daemon target.
+#[derive(Clone)]
+struct Target {
+    ip: Option<IpAddr>,
+    exec: crate::ExecOptions,
+}
+impl Target {
+    fn new(i: &SandboxInfo) -> Self {
+        let ip = i
+            .devices
+            .get("eth0")
+            .and_then(|nic| nic.get("ipv4.address"))
+            .and_then(|s| s.parse().ok());
+        let mut exec = crate::ExecOptions::default();
+        if let Some(uid) = i.config.get("oci.uid") {
+            let gid = i.config.get("oci.gid").map_or("0", String::as_str);
+            exec = exec.user(format!("{uid}:{gid}"));
+        }
+        exec.cwd = i.config.get("oci.cwd").cloned();
+        Self { ip, exec }
+    }
+}
+
 struct Worker {
     revision: String,
     ready: AtomicBool,
@@ -199,23 +224,33 @@ impl Workers {
     pub(super) fn remove(&self, client: &Client, name: &str) {
         self.0.lock().unwrap().remove(&key(client, name));
     }
-    pub(super) fn observe(
-        &self,
-        client: &Client,
-        i: &SandboxInfo,
-        pid: u64,
-    ) -> Result<Option<bool>> {
+    pub(super) fn ready(&self, client: &Client, i: &SandboxInfo, pid: u64) -> Option<bool> {
+        i.config.get(KEY).filter(|v| *v != "null")?;
+        let id = key(client, &i.name);
+        let workers = self.0.lock().unwrap();
+        Some(workers.get(&id).is_some_and(|w| {
+            w.revision == revision(i)
+                && w.pid.load(Ordering::Acquire) == pid
+                && w.ready.load(Ordering::Acquire)
+        }))
+    }
+    // Called with the instance lock held by apply or daemon adoption. A status
+    // snapshot can be stale and must never start, replace or cancel probes.
+    pub(super) fn observe(&self, client: &Client, i: &SandboxInfo) -> Result<()> {
         let Some(raw) = i.config.get(KEY).filter(|v| *v != "null") else {
             self.remove(client, &i.name);
-            return Ok(None);
+            return Ok(());
         };
         let id = key(client, &i.name);
-        let mut workers = self.0.lock().unwrap();
         let rev = revision(i);
-        if let Some(w) = workers.get(&id).filter(|w| w.revision == rev) {
-            return Ok(Some(
-                w.pid.load(Ordering::Acquire) == pid && w.ready.load(Ordering::Acquire),
-            ));
+        if self
+            .0
+            .lock()
+            .unwrap()
+            .get(&id)
+            .is_some_and(|w| w.revision == rev)
+        {
+            return Ok(());
         }
         let checks: Checks =
             serde_json::from_str(raw).map_err(|e| Error::invalid(format!("pod probes: {e}")))?;
@@ -224,15 +259,16 @@ impl Workers {
         let w = Arc::new(Worker {
             revision: rev,
             ready: AtomicBool::new(ready),
-            pid: pid.into(),
+            pid: 0.into(),
         });
+        let target = Target::new(i);
         let weak = Arc::downgrade(&w);
         let sb = Sandbox::get(client, &i.name)?;
         std::thread::Builder::new()
             .name("pod-probe".into())
-            .spawn(move || supervise_pod(&weak, &sb, &checks))?;
-        workers.insert(id, w);
-        Ok(Some(ready))
+            .spawn(move || supervise_pod(&weak, &sb, &checks, &target))?;
+        self.0.lock().unwrap().insert(id, w);
+        Ok(())
     }
 }
 
@@ -260,7 +296,14 @@ enum Role {
     Liveness,
 }
 // A readiness timeout must never delay liveness. Each runs its own clock.
-fn poll(w: &Weak<Worker>, sb: &Sandbox, process: u64, p: &Probe, role: Role) -> bool {
+fn poll(
+    w: &Weak<Worker>,
+    sb: &Sandbox,
+    process: u64,
+    p: &Probe,
+    role: Role,
+    target: &Target,
+) -> bool {
     let mut streak = Streak::default();
     let mut next = Instant::now() + Duration::from_secs(p.initial_delay_seconds.into());
     while wait(w, next) {
@@ -269,8 +312,7 @@ fn poll(w: &Weak<Worker>, sb: &Sandbox, process: u64, p: &Probe, role: Role) -> 
         if pid(&current) != process {
             return false;
         }
-        let ip = crate::metrics::first_ip(&current).and_then(|s| s.parse().ok());
-        let Some(ok) = streak.record(p, p.run(sb, ip)) else {
+        let Some(ok) = streak.record(p, p.run(sb, target)) else {
             continue;
         };
         if role == Role::Readiness {
@@ -305,12 +347,12 @@ fn restart(w: &Weak<Worker>, sb: &Sandbox, process: u64, restart: bool) -> Resul
     Ok(())
 }
 
-fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks) {
+fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks, target: &Target) {
     let mut last = 0;
     while w.strong_count() > 0 {
         let process = state(sb).map(|s| pid(&s)).unwrap_or(0);
         if process == 0 || process == last {
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs(5));
             continue;
         }
         last = process;
@@ -321,22 +363,20 @@ fn supervise_pod(w: &Weak<Worker>, sb: &Sandbox, checks: &Checks) {
         if checks
             .startup
             .as_ref()
-            .is_none_or(|p| poll(w, sb, process, p, Role::Startup))
+            .is_none_or(|p| poll(w, sb, process, p, Role::Startup, target))
         {
             if let Some(p) = checks.readiness.clone() {
                 let weak = w.clone();
-                let Ok(handle) = Sandbox::get(sb.client(), sb.name()) else {
-                    last = 0;
-                    continue;
-                };
+                let handle = sb.clone();
+                let target = target.clone();
                 std::thread::spawn(move || {
-                    poll(&weak, &handle, process, &p, Role::Readiness);
+                    poll(&weak, &handle, process, &p, Role::Readiness, &target);
                 });
             } else if let Some(worker) = w.upgrade() {
                 worker.ready.store(true, Ordering::Release);
             }
             let Some(p) = &checks.liveness else { continue };
-            poll(w, sb, process, p, Role::Liveness);
+            poll(w, sb, process, p, Role::Liveness, target);
         }
         if let Err(e) = restart(w, sb, process, checks.restart) {
             eprintln!("pod {} probe restart failed: {e}", sb.name());
@@ -372,7 +412,7 @@ pub(super) fn adopt(workers: &Arc<Workers>, base: Client) {
             if let Ok(Some(current)) = client.get_opt(&path(&i.name)) {
                 let i = SandboxInfo::from_api(&current);
                 if is_pod(&i.config)
-                    && let Err(e) = workers.observe(&client, &i, 0)
+                    && let Err(e) = workers.observe(&client, &i)
                 {
                     eprintln!("adopt pod probes: {e}");
                 }

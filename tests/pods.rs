@@ -88,9 +88,16 @@ fn nginx_pod() {
 
 fn verify_probes(client: &Client, call: &impl Fn(&str, Value) -> Value, mut request: Value) {
     let pid = || {
-        client.get("/1.0/instances/pod-demo-web/state").unwrap()["pid"]
-            .as_u64()
-            .unwrap_or(0)
+        match client.get("/1.0/instances/pod-demo-web/state") {
+            Ok(state) => state["pid"].as_u64().unwrap_or(0),
+            // Incus can lose the old PID before reporting Stopped.
+            Err(isb::Error::Api {
+                status: 500,
+                message,
+                ..
+            }) if message == "Invalid PID -1" => 0,
+            Err(e) => panic!("nginx state: {e}"),
+        }
     };
     let original = pid();
     assert_ne!(original, 0);
@@ -115,8 +122,14 @@ fn verify_probes(client: &Client, call: &impl Fn(&str, Value) -> Value, mut requ
         }
     };
     wait_ready(true);
-    request["spec"]["readiness"]["http_get"]["path"] = json!("/missing");
-    call("pod_apply", request.clone());
+    // Keep the probe configuration unchanged across the readiness transition.
+    assert!(
+        Sandbox::get(client, "pod-demo-web")
+            .unwrap()
+            .exec(["/bin/rm", "/usr/share/nginx/html/test.txt"])
+            .unwrap()
+            .success()
+    );
     std::thread::sleep(Duration::from_secs(3));
     wait_ready(false);
     assert_eq!(pid(), original);
