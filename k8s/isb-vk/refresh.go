@@ -159,6 +159,14 @@ func (p *provider) mount(ctx context.Context, key types.NamespacedName, pod *v1.
 func (p *provider) refresh(ctx context.Context, key types.NamespacedName) error {
 	m := &p.volumes
 	defer m.lock(key)()
+	if old, ok := p.applied.Load(key); ok {
+		if next := p.replacement(old.(*v1.Pod)); next != nil {
+			if next.DeletionTimestamp != nil || next.Status.Phase == v1.PodFailed || next.Status.Phase == v1.PodSucceeded {
+				return nil
+			}
+			return p.createLocked(ctx, key, next)
+		}
+	}
 	value, ok := m.active.Load(key)
 	if !ok {
 		return nil

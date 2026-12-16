@@ -34,7 +34,7 @@ func (p *provider) syncStatuses(ctx context.Context) {
 	before := map[types.NamespacedName]*v1.Pod{}
 	p.applied.Range(func(k, v any) bool {
 		pod := v.(*v1.Pod)
-		if pod.Status.Phase != v1.PodFailed && pod.Status.Phase != v1.PodSucceeded {
+		if !p.replaced(k.(types.NamespacedName), pod) && pod.Status.Phase != v1.PodFailed && pod.Status.Phase != v1.PodSucceeded {
 			before[k.(types.NamespacedName)] = pod
 		}
 		return true

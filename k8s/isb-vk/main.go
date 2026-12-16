@@ -90,6 +90,7 @@ func run(ctx context.Context) error {
 		return p.services.start(ctx, cfg.Client, p.client)
 	}, nodeutil.WithPodControllerConfigOverrides(func(cfg *node.PodControllerConfig) error {
 		p.events = cfg.EventRecorder
+		p.pods = cfg.PodInformer.Lister()
 		if err := (provisioner{p.volumes.kube, p.client, p.events}).start(ctx); err != nil {
 			return err
 		}

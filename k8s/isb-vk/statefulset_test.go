@@ -7,10 +7,13 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/virtual-kubelet/virtual-kubelet/errdefs"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	corelisters "k8s.io/client-go/listers/core/v1"
+	"k8s.io/client-go/tools/cache"
 )
 
 func TestHeadlessPodBeforeReady(t *testing.T) {
@@ -95,7 +98,19 @@ func TestStatefulOrdinals(t *testing.T) {
 	// OrderedReady controller waits for that same PodReady condition.
 	old := create("web-0", "first", false)
 	create("web-1", "second", true)
-	create("web-0", "replacement", true)
+	index := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
+	p.pods = corelisters.NewPodLister(index)
+	replacement := old.DeepCopy()
+	replacement.UID = "replacement"
+	if err := index.Add(replacement); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.GetPod(ctx, "team", "web-0"); !errdefs.IsNotFound(err) {
+		t.Fatal("VK could reuse a previous UID with an identical spec")
+	}
+	if err := p.refresh(ctx, types.NamespacedName{Namespace: "team", Name: "web-0"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := p.DeletePod(ctx, old); err != nil {
 		t.Fatal(err)
 	}
