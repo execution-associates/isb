@@ -23,7 +23,7 @@ pub fn image() -> String {
 /// it, when the process exits or is stopped by SIGINT, SIGTERM or SIGHUP.
 /// A run killed outright (SIGKILL, a crash) leaves its org behind, so first
 /// use also sweeps the orgs of test processes that are gone
-/// ([`sweep_test_orgs`]).
+/// ([`sweep_test_orgs`]). Set `ISB_TEST_SKIP_SWEEP` to leave other runs alone.
 pub fn test_org() -> isb::org::OrgId {
     static ORG: std::sync::OnceLock<isb::org::OrgId> = std::sync::OnceLock::new();
     ORG.get_or_init(|| {
@@ -37,7 +37,9 @@ pub fn test_org() -> isb::org::OrgId {
         // rather than leaving a half-made org behind.
         let mut created = CREATED.lock().unwrap_or_else(|e| e.into_inner());
         let base = org_setup_client();
-        sweep_test_orgs(&base);
+        if std::env::var_os("ISB_TEST_SKIP_SWEEP").is_none() {
+            sweep_test_orgs(&base);
+        }
         isb::org::ensure(&base, &org, &isb::org::OrgOptions::default(), &mut |l| {
             eprintln!("{l}")
         })
