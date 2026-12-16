@@ -267,9 +267,16 @@ fn chunks(
     let mut st=tx.prepare("SELECT coalesce(t.collected,c.at),substr(c.data,max(1,?3-c.pos+1)) FROM chunks c LEFT JOIN chunk_times t USING(project,instance,pos)
         WHERE c.project=?1 AND c.instance=?2 AND c.pos+length(c.data)>?3 AND coalesce(t.run,?4)=?5 ORDER BY c.pos")?;
     let rows = st
-        .query_map(params![project, instance, pos, run, selected], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
+        .query_map(
+            params![
+                project,
+                instance,
+                pos.min(i64::MAX as u64) as i64,
+                run,
+                selected
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(st);
     tx.commit()?;
