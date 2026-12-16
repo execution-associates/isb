@@ -589,7 +589,7 @@ notes, and add one line to the K8s log when you stop.
   Gap found in K0.2: incus exposes no exit code for a stopped instance, so a
   finished pod reports `Unknown` with `exit_code` 0. Job and CronJob status
   depend on it; fix in phase 1.
-- [~] (astra-k0.5) K0.5 End to end in the preview VM (after K0.2 to K0.4 are merged): deploy
+- [x] (1169c1d) K0.5 End to end in the preview VM (after K0.2 to K0.4 are merged): deploy
   K0.3 plus isb-vk in org `k8s-test`. Then: an nginx Deployment scales from
   1 to 3 and rolls to a new image; `kubectl logs` and `kubectl exec` work;
   deleting the Deployment removes its instances. Record timings (pod create
@@ -610,6 +610,7 @@ here once K0.5 passes.
 
 - 2026-12-16: K0.4 (astra-k0.4, 298a906) passed fake HTTP tests, vet and static build in dev-base. K0.5 needs the kubelet serving keypair, client CA, API server client CN and node IP.
 - 2026-12-16: K0.2 merged (fd1f127): `scripts/check.sh` passed, and in a throwaway org an nginx pod went Running with an IP, had files rewritten in place, served logs and was deleted twice. Release binary for K0.5 kept at `~/scratch/isb-k8s/isb` (sha256 ad77cb1c…). Stopped pods without an incus exit code report Unknown.
+- 2026-12-16: K0.5 merged (8068381): in the preview VM, node `isb` went Ready; an nginx Deployment scaled 1 to 3, rolled 1.27 to 1.28 with every instance replaced, served `kubectl logs` and `exec` (`nginx/1.28.3`), and left no pod instances after deletion (`examples/k8s/smoke.sh`). Create-to-Running took 18 to 39 s over 6 samples. Fixes: isb-vk reports Pending while a cold `pod_apply` outlasts VK's 1-minute grace, and picks a live instance for logs and exec while old pods terminate. Found: isb failed with `Broken pipe` setting up a replica from the shell-less distroless image, so isb-vk's image carries BusyBox. The API server's kubelet client CN is `system:apiserver`. Lasso restarted three times during the run, cutting Astra off each time. The stacks `k8s` and `vk` stay up in the preview VM.
 
 ## Log
 
