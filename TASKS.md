@@ -668,7 +668,7 @@ notes, and add one line to the K8s log when you stop.
   as before. The pod's Ready condition follows readiness.
   **Verify:** unit tests, plus an integration test where a failing
   liveness probe restarts the instance.
-- [~] (astra-k1.5) K1.5 Streams (isb-vk `streams.go`). Interactive `exec` and `attach`
+- [x] (824b9c0) K1.5 Streams (isb-vk `streams.go`). Interactive `exec` and `attach`
   with stdin and TTY go over isb's terminal websocket. `port-forward`
   dials the pod IP from isb-vk. `logs --follow`, `--previous` and
   `--timestamps` work, with isb support where needed.
@@ -732,6 +732,7 @@ notes, and add one line to the K8s log when you stop.
 - 2026-12-16: K0.5 merged (8068381): in the preview VM, node `isb` went Ready; an nginx Deployment scaled 1 to 3, rolled 1.27 to 1.28 with every instance replaced, served `kubectl logs` and `exec` (`nginx/1.28.3`), and left no pod instances after deletion (`examples/k8s/smoke.sh`). Create-to-Running took 18 to 39 s over 6 samples. Fixes: isb-vk reports Pending while a cold `pod_apply` outlasts VK's 1-minute grace, and picks a live instance for logs and exec while old pods terminate. Found: isb failed with `Broken pipe` setting up a replica from the shell-less distroless image, so isb-vk's image carries BusyBox. The API server's kubelet client CN is `system:apiserver`. Lasso restarted three times during the run, cutting Astra off each time. The stacks `k8s` and `vk` stay up in the preview VM.
 - 2026-12-16: phases 1 to 3 broken into tasks; K1.0 to K1.5 handed to Astra agents in parallel.
 - 2026-12-16: K1.3 merged (2b6c8b3): configMap, secret, projected and emptyDir volumes, ServiceAccount tokens (TokenRequest, 80% rotation), env valueFrom and envFrom; `pod_apply` gains `dirs`. Fake-API tests, vet and `scripts/check.sh` pass; live check is in K1.7. Still refused: subPath, hostPath, PVC (K2.1), resourceFieldRef.
+- 2026-12-16: K1.5 merged (824b9c0): interactive exec and attach with TTY and resize, TCP port-forward from isb-vk, and `pod_logs` with follow (SSE), timestamps, previous and since. Go fakes, `scripts/check.sh` (1,200 tests) and a throwaway-org nginx run with real attach and previous-after-restart pass. Log times are when isb read the console, not when the app wrote it.
 
 ## Log
 
