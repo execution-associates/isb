@@ -88,3 +88,16 @@ func copyEvents(out io.Writer, in io.Reader, limit int) error {
 	}
 	return io.ErrUnexpectedEOF
 }
+
+// VK represents both an omitted tailLines and an explicit zero with int(0).
+// Preserve the distinction before VK parses the kubelet request.
+type zeroTailKey struct{}
+
+func keepZeroTail(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/containerLogs/") && r.URL.Query().Get("tailLines") == "0" {
+			r = r.WithContext(context.WithValue(r.Context(), zeroTailKey{}, true))
+		}
+		next.ServeHTTP(w, r)
+	})
+}

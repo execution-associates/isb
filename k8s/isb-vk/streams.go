@@ -35,7 +35,7 @@ func (p *provider) GetContainerLogs(ctx context.Context, ns, name, container str
 		return nil, err
 	}
 	args := map[string]any{"name": instance}
-	if o.Tail > 0 {
+	if o.Tail > 0 || ctx.Value(zeroTailKey{}) == true {
 		args["tail"] = o.Tail
 	}
 	if !o.SinceTime.IsZero() {

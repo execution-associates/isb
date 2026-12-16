@@ -163,3 +163,44 @@ func TestPortForward(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestZeroTail(t *testing.T) {
+	p := streamProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		var args map[string]any
+		json.NewDecoder(r.Body).Decode(&args)
+		if args["tail"] != float64(0) {
+			t.Error(args)
+		}
+		fmt.Fprint(w, `{"result":{"lines":[]}}`)
+	})
+	handler := keepZeroTail(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		logs, err := p.GetContainerLogs(r.Context(), "team", "web", "app", api.ContainerLogOpts{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		logs.Close()
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/containerLogs/team/web/app?tailLines=0", nil))
+}
+
+func TestCloseQuietFollower(t *testing.T) {
+	closed := make(chan struct{})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	p := streamProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		close(closed)
+	})
+	logs, err := p.GetContainerLogs(ctx, "team", "web", "app", api.ContainerLogOpts{Follow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs.Close()
+	select {
+	case <-closed:
+	case <-ctx.Done():
+		t.Fatal("closing logs left the upstream stream open")
+	}
+}

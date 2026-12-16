@@ -64,7 +64,7 @@ func run(ctx context.Context) error {
 		return p, nil, nil
 	}, func(cfg *nodeutil.NodeConfig) error {
 		cfg.SkipDownwardAPIResolution = true
-		cfg.Handler = mux
+		cfg.Handler = keepZeroTail(mux)
 		cfg.StreamCreationTimeout = 30 * time.Second
 		cfg.StreamIdleTimeout = 4 * time.Minute
 		return nil
