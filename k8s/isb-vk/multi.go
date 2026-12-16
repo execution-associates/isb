@@ -39,7 +39,7 @@ func (svc *services) multi(p *v1.Pod) (spec, error) {
 				return spec{}, fmt.Errorf("invalid container or restart policy for %q", c.Name)
 			}
 			names[c.Name] = true
-			s, err := svc.translate(viewOf(p, c))
+			s, err := svc.translateContainer(viewOf(p, c), true)
 			if err != nil {
 				return spec{}, fmt.Errorf("container %q: %w", c.Name, err)
 			}

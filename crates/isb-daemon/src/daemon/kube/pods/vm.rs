@@ -67,6 +67,10 @@ fn project(c: &mut stages::Init, uploads: &mut Vec<Upload>) -> Result<()> {
     let root = format!("{ROOT}/projected/{}", c.name);
     for d in &c.spec.dirs {
         destination(&d.path)?;
+        // A projected subPath binds one file at the mount target.
+        if c.spec.files.iter().any(|f| f.path == d.path) {
+            continue;
+        }
         let mut u = d.decode()?;
         u.path.insert_str(0, &root);
         uploads.push(u);
@@ -77,7 +81,7 @@ fn project(c: &mut stages::Init, uploads: &mut Vec<Upload>) -> Result<()> {
             .spec
             .dirs
             .iter()
-            .any(|d| Path::new(&u.path).starts_with(&d.path) && u.path != d.path)
+            .any(|d| Path::new(&u.path).starts_with(&d.path))
         {
             return Err(Error::invalid(
                 "VM files must be under a projected directory",
@@ -587,6 +591,22 @@ mod tests {
             assert!(label(name).is_err());
         }
     }
+    #[test]
+    fn projected_subpath_is_one_file_bind() {
+        let mut c: stages::Init = args(json!({
+            "name":"one", "spec":{"image":"docker:alpine",
+                "dirs":[{"path":"/etc/app.ini","mode":493}],
+                "files":[{"path":"/etc/app.ini","mode":420,"content_b64":"dGVzdA=="}]}
+        }))
+        .unwrap();
+        let mut layout = Layout::default();
+        layout.add(&mut c, false).unwrap();
+        assert_eq!(layout.uploads.len(), 1);
+        assert_eq!(layout.uploads[0].data.as_deref(), Some(b"test".as_slice()));
+        assert_eq!(c.spec.dirs[0].path, "/etc/app.ini");
+        assert!(c.spec.files.is_empty());
+    }
+
     #[test]
     fn files_are_scoped_to_container_and_excluded_from_manifest() {
         let mut c:stages::Init=args(json!({"name":"one","spec":{"image":"docker:alpine","dirs":[{"path":"/etc/projected","mode":493}],"files":[{"path":"/etc/projected/key","mode":420,"content_b64":"dGVzdA=="}]}})).unwrap();

@@ -324,6 +324,9 @@ The pinned VM NIC owns the pod IP. The daemon probes that IP or runs
 `podman exec`. Every emptyDir name denotes one guest directory. PVCs attach
 once per volume. Projected `dirs` bind read-only from per-container trees,
 refreshed on apply. Changing container definitions replaces the VM.
+For a projected file `subPath`, the VM spec lists the same absolute target
+in `dirs` and `files`. Podman binds that one file read-only, preserving the
+other files in the image directory. PVC and emptyDir subpaths are unsupported.
 
 `pod_status` adds `containers: [{name,state,exit_code,restarts,ready,
 started_at,message}]` including init and sidecar names. State is `Pending`,

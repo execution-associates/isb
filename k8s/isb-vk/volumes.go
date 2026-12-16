@@ -227,7 +227,7 @@ func projected(vol v1.Volume) ([]v1.VolumeProjection, *int32, error) {
 	}
 }
 
-func validateVolumes(p *v1.Pod) error {
+func validateVolumes(p *v1.Pod, vm bool) error {
 	for _, vol := range p.Spec.Volumes {
 		list, _, err := projected(vol)
 		if err != nil {
@@ -251,7 +251,15 @@ func validateVolumes(p *v1.Pod) error {
 		}
 	}
 	for _, m := range p.Spec.Containers[0].VolumeMounts {
-		if m.SubPath != "" || m.SubPathExpr != "" || !path.IsAbs(m.MountPath) || path.Clean(m.MountPath) == "/" {
+		if m.SubPath != "" {
+			projectedFile := slices.ContainsFunc(p.Spec.Volumes, func(vol v1.Volume) bool {
+				return vol.Name == m.Name && (vol.ConfigMap != nil || vol.Secret != nil)
+			})
+			if !vm || !projectedFile || path.IsAbs(m.SubPath) || path.Clean(m.SubPath) != m.SubPath || m.SubPath == "." || slices.Contains(strings.Split(m.SubPath, "/"), "..") {
+				return fmt.Errorf("unsupported subPath for volume %q", m.Name)
+			}
+		}
+		if m.SubPathExpr != "" || !path.IsAbs(m.MountPath) || path.Clean(m.MountPath) == "/" {
 			return fmt.Errorf("unsupported mount for volume %q", m.Name)
 		}
 	}
@@ -298,6 +306,23 @@ func (v *projection) render(ctx context.Context, s *spec) error {
 				dir.Mode = 0777
 			}
 			s.Dirs = append(s.Dirs, dir)
+			if m.SubPath != "" {
+				// Resolve the selected key in isolation so sibling keys never reach the guest.
+				selected := *v
+				selected.files = map[string]podFile{}
+				for _, item := range list {
+					if err := selected.write(ctx, "/", mode, item); err != nil {
+						return err
+					}
+				}
+				f, ok := selected.files["/"+m.SubPath]
+				if !ok {
+					return fmt.Errorf("missing projected file %q in volume %q", m.SubPath, vol.Name)
+				}
+				f.Path = dir.Path
+				v.files[dir.Path] = f
+				continue
+			}
 			for _, item := range list {
 				if err := v.write(ctx, dir.Path, mode, item); err != nil {
 					return err

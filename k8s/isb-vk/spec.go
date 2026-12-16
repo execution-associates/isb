@@ -56,6 +56,10 @@ type spec struct {
 }
 
 func (services *services) translate(pod *v1.Pod) (spec, error) {
+	return services.translateContainer(pod, false)
+}
+
+func (services *services) translateContainer(pod *v1.Pod, vm bool) (spec, error) {
 	p := pod.Spec
 	switch {
 	case podVM(pod):
@@ -67,7 +71,7 @@ func (services *services) translate(pod *v1.Pod) (spec, error) {
 	case p.HostNetwork || p.HostPID || p.HostIPC:
 		return spec{}, errors.New("isb does not support hostNetwork, hostPID or hostIPC")
 	}
-	if err := validateVolumes(pod); err != nil {
+	if err := validateVolumes(pod, vm); err != nil {
 		return spec{}, err
 	}
 	c := p.Containers[0]

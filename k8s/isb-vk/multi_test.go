@@ -89,3 +89,28 @@ func TestVMStreamsAndStatus(t *testing.T) {
 		t.Fatal("wrong attach target")
 	}
 }
+
+func TestVMProjectedSubPath(t *testing.T) {
+	pod := examplePod()
+	pod.Spec.Containers = append(pod.Spec.Containers, v1.Container{Name: "reader", Image: "busybox"})
+	pod.Spec.Volumes = []v1.Volume{{Name: "config", VolumeSource: v1.VolumeSource{ConfigMap: &v1.ConfigMapVolumeSource{LocalObjectReference: v1.LocalObjectReference{Name: "settings"}}}}}
+	pod.Spec.Containers[0].VolumeMounts = []v1.VolumeMount{{Name: "config", MountPath: "/etc/app/config.ini", SubPath: "key"}}
+	p, ch := volumeProvider(t, fake.NewClientset(&v1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "settings", Namespace: "team"}, Data: map[string]string{"key": "value", "sibling": "other"}}))
+	if err := p.CreatePod(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	s := nextSpec(t, ch).Containers[0].Spec
+	checkFile(t, s, "/etc/app/config.ini", "value", 0644)
+	if len(s.Files) != 1 || len(s.Dirs) != 1 || s.Dirs[0].Path != s.Files[0].Path {
+		t.Fatal("expected one file bind")
+	}
+	if validateVolumes(pod, false) == nil {
+		t.Fatal("OCI subPath accepted")
+	}
+	for _, bad := range []string{"../key", "/key", "a/../key", "."} {
+		pod.Spec.Containers[0].VolumeMounts[0].SubPath = bad
+		if validateVolumes(pod, true) == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
