@@ -225,7 +225,10 @@ fn spawn_events(socket: PathBuf, tx: Sender<Msg>, stop: Arc<AtomicBool>) {
         while !stop.load(Ordering::SeqCst) {
             match src.events(since, Duration::from_secs(3)) {
                 Ok((seq, evs)) => {
-                    since = seq.max(since);
+                    // Never `max(since)`: a restarted daemon counts from zero
+                    // again and answers an older `since` with everything it
+                    // has, at once, so holding on to it asks in a tight loop.
+                    since = seq;
                     if !evs.is_empty() && tx.send(Msg::Events(evs)).is_err() {
                         return;
                     }
