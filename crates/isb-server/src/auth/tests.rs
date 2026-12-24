@@ -246,9 +246,9 @@ fn only_hashes_are_stored() {
 }
 
 #[test]
-#[expect(
+#[allow(
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn invitations() {
     let (s, t, [root, o, ..]) = seeded();
@@ -337,9 +337,9 @@ fn invitations() {
 }
 
 #[test]
-#[expect(
+#[allow(
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn api_tokens() {
     let (s, t, [root, o, _, m]) = seeded();

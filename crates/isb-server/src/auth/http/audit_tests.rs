@@ -118,10 +118,10 @@ fn cookie(r: &Response) -> String {
 }
 
 #[test]
-#[expect(
+#[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn auth_events_are_audited() {
     let t = api();

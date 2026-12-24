@@ -286,10 +286,10 @@ fn default_ready_waits_for_the_network() {
 }
 
 #[test]
-#[expect(
+#[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn exec_semantics() {
     if !enabled() {
@@ -707,10 +707,10 @@ fn stuck_operation_paths() {
 
 /// Compose: up, plan, exec a service, down, through the CLI.
 #[test]
-#[expect(
+#[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn compose_cli() {
     if !enabled() {
@@ -1566,10 +1566,10 @@ impl Drop for GitDaemon {
 /// "built" by a stand-in builder; a signed webhook deploying it and a
 /// forged one refused.
 #[test]
-#[expect(
+#[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn apps_deploy_edit_rollback_git_webhook() {
     if !enabled() {
