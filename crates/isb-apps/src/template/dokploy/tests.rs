@@ -158,9 +158,9 @@ content = """
 "#;
 
 #[test]
-#[expect(
+#[allow(
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn translates_a_multi_service_template() {
     let (t, r) = tr(PLAUSIBLE_LIKE, PLAUSIBLE_TOML);
