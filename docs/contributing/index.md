@@ -178,7 +178,9 @@ but never worse.
   `#[expect(clippy::<lint>, reason = "predates the lint ratchet; ...")]`. An
   `expect` that no longer fires is itself a warning
   (`unfulfilled_lint_expectations`), so once such a function is split under
-  the limit, clippy insists the exemption goes too.
+  the limit, clippy insists the exemption goes too. A function that
+  is over `cognitive_complexity` on one stable clippy and under it on the next
+  carries `#[allow]` instead, since no `expect` satisfies both.
 - **Exemption budget**: `scripts/ratchet.sh` counts how often each of those
   lints is named in the source and fails when a count exceeds its budget in
   `scripts/ratchet.txt`, so a new exemption cannot slip in unnoticed.

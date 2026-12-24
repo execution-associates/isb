@@ -340,7 +340,7 @@ impl Db {
     /// Percent up over `[from, to)`; none without checks.
     pub fn uptime(&self, monitor: &str, from: u64, to: u64) -> Result<Option<f64>> {
         let (t, o) = self.counts(monitor, from, to)?;
-        Ok((t > 0).then(|| o as f64 * 100.0 / t as f64))
+        Ok((t > 0).then_some(o as f64 * 100.0 / t as f64))
     }
 
     /// Latency percentiles (p50, p95) of successful checks since `from`.
@@ -388,7 +388,7 @@ impl Db {
             self.fill_hourly(monitor, from, to, step, &mut out)?;
         }
         for b in &mut out {
-            b.uptime = (b.checks > 0).then(|| b.ok as f64 * 100.0 / b.checks as f64);
+            b.uptime = (b.checks > 0).then_some(b.ok as f64 * 100.0 / b.checks as f64);
         }
         Ok(out)
     }

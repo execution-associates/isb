@@ -1347,10 +1347,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    #[expect(
+    #[allow(
         clippy::too_many_lines,
         clippy::cognitive_complexity,
-        reason = "predates the lint ratchet; split it when next changed"
+        reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
     )]
     fn apps_records_webhooks_and_queue() {
         let dir = tempfile::tempdir().unwrap();
@@ -1579,10 +1579,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    #[expect(
+    #[allow(
         clippy::too_many_lines,
         clippy::cognitive_complexity,
-        reason = "predates the lint ratchet; split it when next changed"
+        reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
     )]
     fn previews_from_webhooks() {
         let dir = tempfile::tempdir().unwrap();

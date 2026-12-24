@@ -134,9 +134,9 @@ fn validation_catches_mistakes() {
 }
 
 #[test]
-#[expect(
+#[allow(
     clippy::cognitive_complexity,
-    reason = "predates the lint ratchet; split it when next changed"
+    reason = "cognitive_complexity fires on clippy 1.100, not 1.101"
 )]
 fn renders_apps_and_secrets() {
     let t = Template::from_yaml(TWO).unwrap();
