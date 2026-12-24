@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Runs on the host, from `mise run preview` and `preview:ui`: ties the preview
+# Runs on the host, from `make preview` and `make preview-ui`: ties the preview
 # to the agent that brought it up. When that agent's process exits, its
-# tailnet URL goes off and the VM stops (`preview:ui` starts it again;
-# `preview:down` deletes it), so a finished session leaves no superadmin UI
+# tailnet URL goes off and the VM stops (`make preview-ui` starts it again;
+# `make preview-down` deletes it), so a finished session leaves no superadmin UI
 # open on the tailnet and no VM holding 8 CPUs.
 #
 # The agent is PREVIEW_OWNER_PID, or else the nearest `claude` ancestor. With
@@ -25,7 +25,7 @@ fi
 # A rerun moves the tie to whoever ran it last.
 systemctl --user stop "$unit" 2>/dev/null || true
 if [ -z "$owner" ]; then
-  echo "preview: not tied to an agent; \`mise run preview:down\` removes it"
+  echo "preview: not tied to an agent; \`make preview-down\` removes it"
   exit 0
 fi
 systemd-run --user --quiet --collect --unit="$unit" \

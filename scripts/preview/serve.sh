@@ -11,6 +11,9 @@
 set -euo pipefail
 
 : "${PREVIEW_URL:?PREVIEW_URL is the tailnet URL, e.g. https://titan.example.ts.net:8510}"
+source /src/scripts/toolchain.sh
+bun_toolchain
+
 host="${PREVIEW_URL#https://}"
 host="${host%%:*}"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -40,7 +43,7 @@ After=isb.service
 WorkingDirectory=/src/web
 Environment=ISB_PREVIEW_HOST=$host
 ExecStartPre=/usr/bin/bash /src/scripts/preview/node-modules.sh
-ExecStart=/usr/bin/mise exec -- bun run dev
+ExecStart=$(command -v bun) run dev
 Restart=on-failure
 
 [Install]

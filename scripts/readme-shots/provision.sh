@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run as root inside the preview VM (`mise run readme:shots` does it), after
-# `mise run preview` made it. Adds what the README's demo needs on top of the
+# Run as root inside the preview VM (`make readme-shots` does it), after
+# `make preview` made it. Adds what the README's demo needs on top of the
 # preview: git and skopeo for builds, an ingress on 80/443, names for the demo
 # domains, tmux and fonts for the terminal captures, and Chromium for the
 # screenshots. Safe to run again.
@@ -25,6 +25,7 @@ echo "127.0.0.1 s3.acme.internal # isb readme-shots" >>/etc/hosts
 
 # uv for the Python scripts, herdr for terminals.sh, and Chromium's
 # libraries for shoot.py's Playwright.
-sudo -iu ubuntu mise use -g --yes uv@latest herdr@latest >/dev/null
-uvx=$(sudo -iu ubuntu mise which uvx)
+command -v herdr >/dev/null || curl -fsSL https://herdr.dev/install.sh | HERDR_INSTALL_DIR=/usr/local/bin sh >/dev/null
+sudo -iu ubuntu bash -c 'source /src/scripts/toolchain.sh && uv_toolchain'
+uvx=/home/ubuntu/.local/bin/uvx
 "$uvx" --from playwright==1.55.0 playwright install-deps chromium >/dev/null

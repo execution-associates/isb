@@ -1,5 +1,5 @@
 # The preview: isb running inside an isb VM, with its web UI served by vite
-# for hot reload. `mise run preview` brings it up; see mise.toml.
+# for hot reload. `make preview` brings it up; see the Makefile.
 #
 # A VM, not a container: the isb inside runs its own incusd, bridges and
 # firewall rules, which want their own kernel. The checkout is mounted

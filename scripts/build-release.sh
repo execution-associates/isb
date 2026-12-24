@@ -20,8 +20,8 @@ esac
 
 missing=()
 need() { command -v "$1" >/dev/null 2>&1 || missing+=("$2"); }
-need cargo "cargo (mise use -g rust, or https://rustup.rs)"
-need bun "bun (mise use -g bun)"
+need cargo "cargo (make setup, or https://rustup.rs)"
+need bun "bun (make setup, or https://bun.sh)"
 if command -v rustup >/dev/null 2>&1 &&
 	! rustup target list --installed 2>/dev/null | grep -qx "$TARGET"; then
 	missing+=("the Rust target: rustup target add $TARGET")
