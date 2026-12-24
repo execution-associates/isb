@@ -11,7 +11,8 @@ dir=$HOME/readme-shots
 term=$dir/term
 mkdir -p "$term"
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
-render() { mise exec -- uv run -q /src/scripts/readme-shots/ansi2html.py "$term/$1.ansi" "$term/$1.html" "$2"; }
+export PATH=$HOME/.local/bin:$PATH
+render() { uv run -q /src/scripts/readme-shots/ansi2html.py "$term/$1.ansi" "$term/$1.html" "$2"; }
 keys() { tmux send-keys -t "$1" "$2" Enter; sleep "${3:-1}"; }
 tmux kill-server 2>/dev/null || true
 
@@ -47,7 +48,7 @@ render sandbox "~/demo — isb up"
 # herdr on this machine, attached to the dev box's herdr through
 # `ssh devbox.acme.isb` (isb ssh-proxy over the daemon's websocket).
 tmux new-session -d -s hd -x 146 -y 22 "bash --norc -i"
-keys hd 'eval "$(mise activate bash)"; clear'
+keys hd clear
 keys hd 'herdr --remote devbox.acme.isb' 12
 # A first attach shows herdr's welcome and its integrations panel.
 tmux send-keys -t hd Enter; sleep 2

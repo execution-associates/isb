@@ -48,16 +48,20 @@ run. Plain sandboxes go in incus'
 
 ## Build prerequisites
 
-A sandbox image such as `dev-base` has `mise` and a `dev` user but no Rust.
-Inside the sandbox, as `dev` (except `apt`, which is root's):
+A sandbox image such as `dev-base` has a `dev` user but no Rust. Inside the
+sandbox, as `dev` (except `apt`, which is root's):
 
 ```sh
-mise use -g rust@stable bun@latest                     # cargo, rustc, rustup, bun
+make setup                                             # rust, bun, uv and every package's dependencies
 rustup toolchain install 1.89 --profile minimal \
   -c clippy -c rustfmt                                 # the minimum supported version: cargo +1.89 build
 rustup target add x86_64-unknown-linux-musl            # the release target (aarch64-... on arm64)
 apt-get install -y musl-tools                          # root: provides musl-gcc
 ```
+
+`make setup` puts Rust in `~/.cargo/bin`, uv in `~/.local/bin` and, when there
+is no bun, bun in `~/.local/share/toolchain/bun/bin`. A claude.ai cloud session
+runs it as it starts, and the `make` targets run there directly.
 
 The web UI is embedded at build time: `cd web && bun install --frozen-lockfile
 && bun run build` before a Rust build that should serve it (a build without
@@ -217,7 +221,7 @@ llvm-lines` lists the functions that generate the most LLVM IR, generic
 instantiations summed:
 
 ```sh
-mise use -g cargo:cargo-llvm-lines     # inside the sandbox
+cargo install cargo-llvm-lines         # inside the sandbox
 cargo llvm-lines --lib | head -40
 ```
 

@@ -87,9 +87,9 @@ services:
     user: dev
     working_dir: /home/dev/isb
     exec:
-      env: {PATH: "/home/dev/.local/share/mise/shims:/home/dev/.cargo/bin:/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin", CARGO_TARGET_DIR: /home/dev/.cache/isb-target}
+      env: {PATH: "/home/dev/.local/share/toolchain/bun/bin:/home/dev/.cargo/bin:/home/dev/.local/bin:/usr/local/bin:/usr/bin:/bin", CARGO_TARGET_DIR: /home/dev/.cache/isb-target}
 EOF
-( cd "$D" && isb up -d && isb exec build -- sh -c 'mise use -g rust@stable >/dev/null && rustup component add clippy rustfmt >/dev/null' )
+( cd "$D" && isb up -d && isb exec build -- scripts/setup.sh )
 ( cd "$D" && isb exec build -- sh -c 'cargo fmt --all && scripts/check.sh' )
 ```
 
@@ -103,7 +103,7 @@ regenerated from the new binary; CI's Python SDK job fails when they are
 stale:
 
 ```bash
-( cd "$D" && isb exec build -- sh -c 'mise use -g uv bun >/dev/null && cargo build --locked && export ISB_BIN=/home/dev/.cache/isb-target/debug/isb \
+( cd "$D" && isb exec build -- sh -c 'cargo build --locked && export ISB_BIN=/home/dev/.cache/isb-target/debug/isb \
   && (cd sdk/python && uv run python scripts/gen_types.py) && (cd sdk/typescript && bun install --frozen-lockfile && bun run gen-types)' )
 git status --short sdk   # commit what changed
 ```

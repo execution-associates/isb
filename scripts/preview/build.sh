@@ -13,16 +13,17 @@
 # word stays scripts/check.sh and CI, which are plain cargo.
 set -euo pipefail
 
-mise use -g --yes rust@1.99.0 bun@1 >/dev/null
-mise trust --yes /src/mise.toml >/dev/null
-mise exec -- rustup component add rust-src >/dev/null
+source /src/scripts/toolchain.sh
+rust_toolchain 1.99.0 rust-src
+rustup default 1.99.0 >/dev/null
+bun_toolchain
 # A few minutes the first time; after that cargo sees it installed and returns.
-mise exec -- cargo install --locked --quiet ra-jit@0.1.0
+cargo install --locked --quiet ra-jit@0.1.0
 cd /src
 export CARGO_TARGET_DIR="$HOME/target"
-mise exec -- cargo ra-jit build --locked --bin isb
+cargo ra-jit build --locked --bin isb
 install -D -m 0755 "$CARGO_TARGET_DIR/debug/isb" "$HOME/.local/bin/isb"
 
 bash /src/scripts/preview/node-modules.sh
 cd /src/web
-mise exec -- bun install --frozen-lockfile
+bun install --frozen-lockfile
