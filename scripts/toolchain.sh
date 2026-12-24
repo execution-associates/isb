@@ -18,8 +18,9 @@ rust_toolchain() {
 bun_toolchain() {
   command -v bun >/dev/null && return 0
   local arch url
-  case "$(uname -m)" in aarch64) arch=aarch64 ;; *) arch=x64 ;; esac
-  url="$(curl -fsSL "https://registry.npmjs.org/@oven/bun-linux-$arch/latest" |
+  host_os="$(uname -s | tr '[:upper:]' '[:lower:]')" # linux or darwin
+  case "$(uname -m)" in aarch64 | arm64) arch=aarch64 ;; *) arch=x64 ;; esac
+  url="$(curl -fsSL "https://registry.npmjs.org/@oven/bun-$host_os-$arch/latest" |
     sed -n 's/.*"tarball":"\([^"]*\)".*/\1/p')"
   mkdir -p "$bun_dir"
   curl -fsSL "$url" | tar xz -C "$bun_dir" --strip-components=1
