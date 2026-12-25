@@ -6,7 +6,7 @@
 # The release workflow refuses a tag that differs from Cargo.toml, and the
 # SDK tests and docs quote the version the daemon reports, so a bump that
 # misses one file fails later and further away. This edits every place and
-# then checks that the old version is gone from all of them.
+# then runs scripts/check-versions.sh over all of them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -36,18 +36,11 @@ sed -i -E "s/^  \"version\": \"$o\",$/  \"version\": \"$new\",/" \
   sdk/typescript/package.json sdk/typescript/npm/*/package.json sdk/alchemy/package.json
 sed -i -E "s/(\"@execution-associates\/isb-linux-[a-z0-9]+\": )\"$o\"/\1\"$new\"/" \
   sdk/typescript/package.json sdk/typescript/bun.lock
+# The new platform packages are published after the tag, so there is nothing
+# for bun.lock to resolve them to. Drop the old version's entries: bun installs
+# whatever a lockfile resolved, even against a different version in
+# package.json.
+sed -i -E '/^    "@execution-associates\/isb-linux-[a-z0-9]+": \[/{N;d}' sdk/typescript/bun.lock
 
-files=(Cargo.toml sdk/python/pyproject.toml sdk/python/src/isb/__init__.py
-  sdk/python/tests/test_unit.py docs/reference/rpc.md sdk/typescript/package.json
-  sdk/typescript/npm/*/package.json sdk/alchemy/package.json)
-# Not inside a longer version or a dependency range: 2.0.0 must not match
-# "^22.0.0" or "^2.0.0".
-left=$(grep -n -E "(^|[^0-9.^~<>])${old//./\\.}([^0-9]|\$)" "${files[@]}" || true)
-left+=$(grep -A1 -E '^name = "isb(-[a-z]+)?"$' Cargo.lock | grep -F "\"$old\"" || true)
-left+=$(grep -A1 '^name = "isb-sdk"$' sdk/python/uv.lock | grep -F "\"$old\"" || true)
-left+=$(grep -F "isb-linux" sdk/typescript/bun.lock | grep -F "\"$old\"" || true)
-if [ -n "$left" ]; then
-  printf 'still %s:\n%s\n' "$old" "$left" >&2
-  exit 1
-fi
+scripts/check-versions.sh
 echo "$old -> $new"

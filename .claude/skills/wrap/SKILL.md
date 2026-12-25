@@ -93,7 +93,7 @@ EOF
 ( cd "$D" && isb exec build -- sh -c 'cargo fmt --all && scripts/check.sh' )
 ```
 
-`scripts/check.sh` runs the docs links, the ratchet, fmt, clippy `-D
+`scripts/check.sh` runs the docs links, the version files, the ratchet, fmt, clippy `-D
 warnings`, the tests and the docs build. Formatting runs first because fmt
 can grow a file past its ratchet budget.
 
@@ -125,8 +125,8 @@ git commit -am "isb $VER"
 
 `scripts/bump.sh` edits every place the version is written (the crates and
 their Cargo.lock entries, both SDKs, their lockfiles and tests, the RPC
-reference) and fails if the old version is left in any of them. It runs on
-the host safely (sed only), but the sandbox is where the tree is checked.
+reference), then runs `scripts/check-versions.sh`, which CI also runs. It runs
+on the host safely (sed and grep only), but the sandbox is where the tree is checked.
 Rerun `scripts/check.sh --quick` if anything other than versions changed.
 
 ## 4. PR, CI, squash-merge
